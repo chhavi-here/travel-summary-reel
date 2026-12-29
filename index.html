@@ -373,6 +373,11 @@
   let builtRoutes = [];
   let currentTheme = "terrain";
 
+  let activeRunId = 0;
+  let countdownTimerId = null;
+  let rafId = null;
+  let finishTimeoutId = null;
+
   let animState = {
     playing: false,
     paused: false,
@@ -383,11 +388,10 @@
     lastTime: 0
   };
 
-  // Full 1080x1920 HD composite canvas for Instagram Reels
   const exportCanvas = document.createElement("canvas");
   exportCanvas.width = EXPORT_W;
   exportCanvas.height = EXPORT_H;
-  const exportCtx = exportCanvas.getContext("2d", { alpha: false });
+  const exportCtx = exportCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
   exportCtx.imageSmoothingEnabled = true;
   exportCtx.imageSmoothingQuality = "high";
 
@@ -454,16 +458,33 @@
     }
   };
 
-  // Force crisp high-DPI map tiles (pixelRatio 3.17 renders ~1080x1920 native pixels inside the 340x604 container)
+  const safePixelRatio = Math.min(window.devicePixelRatio || 2, 2);
   const map = new maplibregl.Map({
     container: "map",
     style: MAP_STYLES.terrain,
     center: [78.9629, 20.5937],
     zoom: 4.2,
-    pixelRatio: 3.18,
+    pixelRatio: safePixelRatio,
     preserveDrawingBuffer: true,
     attributionControl: false
   });
+
+  function stopPreviousRun() {
+    activeRunId++;
+    if (countdownTimerId) {
+      clearInterval(countdownTimerId);
+      countdownTimerId = null;
+    }
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (finishTimeoutId) {
+      clearTimeout(finishTimeoutId);
+      finishTimeoutId = null;
+    }
+    animState.playing = false;
+  }
 
   function setTheme(theme, btn) {
     currentTheme = theme;
@@ -505,9 +526,9 @@
   }
 
   function clearTrip() {
+    stopPreviousRun();
     legs = [];
     builtRoutes = [];
-    animState.playing = false;
     ctx.clearRect(0, 0, EXPORT_W, EXPORT_H);
     renderLegList();
   }
@@ -594,11 +615,16 @@
       setStatus("Add at least one leg first!");
       return;
     }
+
+    stopPreviousRun();
+    const myRunId = activeRunId;
+
     setStatus("Fetching cities & real highway routes...");
-    builtRoutes = [];
+    const tempRoutes = [];
 
     try {
       for (let i = 0; i < legs.length; i++) {
+        if (myRunId !== activeRunId) return;
         const leg = legs[i];
         const c1 = await geocodeCity(leg.from);
         const c2 = await geocodeCity(leg.to);
@@ -606,7 +632,7 @@
           ? buildFlightArc(c1, c2)
           : await buildGroundRoute(c1, c2, leg.mode);
 
-        builtRoutes.push({
+        tempRoutes.push({
           ...leg,
           fromCoords: c1,
           toCoords: c2,
@@ -615,14 +641,18 @@
         });
       }
     } catch (err) {
+      if (myRunId !== activeRunId) return;
       setStatus(err.message);
       isExporting = false;
       document.getElementById("exportBtn").disabled = false;
       return;
     }
 
+    if (myRunId !== activeRunId) return;
+
+    builtRoutes = tempRoutes;
     map.jumpTo({ center: builtRoutes[0].fromCoords, zoom: 5.5 });
-    startCountdownAndAnimate(withRecording);
+    startCountdownAndAnimate(withRecording, myRunId);
   }
 
   function restartWithCountdown() {
@@ -630,20 +660,24 @@
       prepareAndPlay(false);
       return;
     }
+    stopPreviousRun();
+    const myRunId = activeRunId;
     map.jumpTo({ center: builtRoutes[0].fromCoords, zoom: 5.5 });
-    startCountdownAndAnimate(false);
+    startCountdownAndAnimate(false, myRunId);
   }
 
   function togglePause() {
+    if (!animState.playing) return;
     animState.paused = !animState.paused;
     document.getElementById("pauseBtn").textContent = animState.paused ? "Resume" : "Pause";
     if (!animState.paused) {
       animState.lastTime = performance.now();
-      requestAnimationFrame(loop);
+      const currentRun = activeRunId;
+      rafId = requestAnimationFrame(now => loop(now, currentRun));
     }
   }
 
-  // WhatsApp & Instagram Reels Compatible 1080x1920 H.264 MP4 + Silent AAC Audio Track
+  // Universally Compatible H.264 YUV420p (I420) MP4 Encoder for WhatsApp, QuickTime, Android & iOS
   let mp4Muxer = null;
   let videoEncoder = null;
   let audioEncoder = null;
@@ -652,6 +686,41 @@
   let encodeFrameIndex = 0;
   let lastCaptureTime = 0;
   let exportedBlob = null;
+
+  // Convert RGBA ImageData from exportCanvas into standard planar YUV420p (I420) bytes
+  // WebCodecs VideoFrame(canvas) defaults to 4:4:4 RGB/YUV on Safari/Chrome, which WhatsApp & QuickTime fail to decode and show as black/corrupt!
+  function rgbaToI420(rgba, width, height) {
+    const frameSize = width * height;
+    const chromaSize = (width >> 1) * (height >> 1);
+    const yuv = new Uint8Array(frameSize + chromaSize * 2);
+
+    let yIdx = 0;
+    let uIdx = frameSize;
+    let vIdx = frameSize + chromaSize;
+
+    for (let j = 0; j < height; j++) {
+      const rowOffset = j * width * 4;
+      const isEvenRow = (j & 1) === 0;
+      for (let i = 0; i < width; i++) {
+        const idx = rowOffset + (i << 2);
+        const r = rgba[idx];
+        const g = rgba[idx + 1];
+        const b = rgba[idx + 2];
+
+        // BT.601 studio swing YUV conversion
+        const y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+        yuv[yIdx++] = y < 16 ? 16 : (y > 235 ? 235 : y);
+
+        if (isEvenRow && (i & 1) === 0) {
+          const u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+          const v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+          yuv[uIdx++] = u < 16 ? 16 : (u > 240 ? 240 : u);
+          yuv[vIdx++] = v < 16 ? 16 : (v > 240 ? 240 : v);
+        }
+      }
+    }
+    return yuv;
+  }
 
   async function startVideoExport() {
     if (isExporting) return;
@@ -667,7 +736,6 @@
     hasAudioTrack = false;
 
     if (typeof VideoEncoder !== "undefined" && typeof Mp4Muxer !== "undefined") {
-      // Check if browser supports AAC audio encoding (adds silent audio track so WhatsApp media picker always recognizes it as a valid video)
       if (typeof AudioEncoder !== "undefined" && typeof AudioData !== "undefined") {
         try {
           const support = await AudioEncoder.isConfigSupported({
@@ -707,13 +775,14 @@
         error: e => console.error("VideoEncoder error:", e)
       });
 
-      // High Profile H.264 Level 4.1 (avc1.640029) at 10 Mbps for crisp 1080x1920 Instagram Reels
+      // Constrained Baseline Profile Level 4.0 (avc1.42E028) + I420 4:2:0 pixels = 100% WhatsApp, Instagram, QuickTime, iOS & Android support
       videoEncoder.configure({
-        codec: "avc1.640029",
+        codec: "avc1.42E028",
         width: EXPORT_W,
         height: EXPORT_H,
-        bitrate: 10_000_000,
-        framerate: EXPORT_FPS
+        bitrate: 6_000_000,
+        framerate: EXPORT_FPS,
+        avc: { format: "avc" }
       });
 
       if (hasAudioTrack) {
@@ -738,12 +807,25 @@
     if (now - lastCaptureTime < 32) return;
     lastCaptureTime = now;
 
+    if (videoEncoder.encodeQueueSize > 8) return;
+
     const timestampUs = Math.round(encodeFrameIndex * (1_000_000 / EXPORT_FPS));
-    const frame = new VideoFrame(exportCanvas, { timestamp: timestampUs });
+    const durationUs = Math.round(1_000_000 / EXPORT_FPS);
+
+    // Explicitly convert canvas pixels to YUV 4:2:0 (I420) so hardware decoders never produce black frames or WhatsApp rejection
+    const imgData = exportCtx.getImageData(0, 0, EXPORT_W, EXPORT_H);
+    const i420Buffer = rgbaToI420(imgData.data, EXPORT_W, EXPORT_H);
+
+    const frame = new VideoFrame(i420Buffer, {
+      format: "I420",
+      codedWidth: EXPORT_W,
+      codedHeight: EXPORT_H,
+      timestamp: timestampUs,
+      duration: durationUs
+    });
     videoEncoder.encode(frame, { keyFrame: encodeFrameIndex % 30 === 0 });
     frame.close();
 
-    // Write matching silent AAC audio frame (1470 samples per 1/30s at 44100Hz)
     if (hasAudioTrack && audioEncoder && audioEncoder.state === "configured") {
       const samplesPerFrame = 1470;
       const silentBuffer = new Float32Array(samplesPerFrame);
@@ -795,7 +877,7 @@
     const mimeType = MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
       ? "video/mp4;codecs=avc1"
       : "video/webm";
-    fallbackRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 10_000_000 });
+    fallbackRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 });
     fallbackRecorder.ondataavailable = e => { if (e.data.size > 0) fallbackChunks.push(e.data); };
     fallbackRecorder.onstop = () => {
       const ext = mimeType.includes("mp4") ? "mp4" : "webm";
@@ -851,7 +933,9 @@
     document.getElementById("exportModal").classList.remove("open");
   }
 
-  async function startCountdownAndAnimate(withRecording) {
+  async function startCountdownAndAnimate(withRecording, runId) {
+    if (runId !== activeRunId) return;
+
     animState = {
       playing: true,
       paused: false,
@@ -865,22 +949,26 @@
 
     if (withRecording) await beginMp4Encoding();
 
-    const timer = setInterval(() => {
+    countdownTimerId = setInterval(() => {
+      if (runId !== activeRunId) {
+        clearInterval(countdownTimerId);
+        return;
+      }
       animState.countdown -= 1;
       if (animState.countdown <= 0) {
-        clearInterval(timer);
+        clearInterval(countdownTimerId);
+        countdownTimerId = null;
         animState.countdown = 0;
         animState.lastTime = performance.now();
         setStatus(withRecording ? "Recording 1080p Full HD MP4..." : "Playing travel animation...");
       }
     }, 1000);
 
-    requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(now => loop(now, runId));
   }
 
   function project(lngLat) {
     const p = map.project(lngLat);
-    // Scale from 340x604 preview frame to 1080x1920 Full HD canvas
     return { x: p.x * (EXPORT_W / 340), y: p.y * (EXPORT_H / 604) };
   }
 
@@ -960,8 +1048,8 @@
     ctx.restore();
   }
 
-  function loop(now) {
-    if (!animState.playing || animState.paused) return;
+  function loop(now, runId) {
+    if (runId !== activeRunId || !animState.playing || animState.paused) return;
 
     const dt = Math.min((now - animState.lastTime) / 1000, 0.1);
     animState.lastTime = now;
@@ -969,7 +1057,8 @@
 
     ctx.clearRect(0, 0, EXPORT_W, EXPORT_H);
 
-    for (let i = 0; i < animState.legIndex; i++) {
+    const completedCount = Math.min(animState.legIndex, builtRoutes.length);
+    for (let i = 0; i < completedCount; i++) {
       const r = builtRoutes[i];
       ctx.beginPath();
       r.coords.forEach((c, idx) => {
@@ -1040,29 +1129,39 @@
       if (t > 0.75) drawCityPin(ctx, project(cur.toCoords), cur.to, true);
       drawVehicleIcon(ctx, headPt.x, headPt.y, angle, cur.mode);
 
-      liveKm += Math.round(cur.km * t);
-
       if (animState.legProgress >= 1) {
         animState.completedKm += cur.km;
+        liveKm = animState.completedKm;
         animState.legIndex += 1;
         animState.legProgress = 0;
+      } else {
+        liveKm = animState.completedKm + Math.round(cur.km * t);
       }
     } else {
       const lastRoute = builtRoutes[builtRoutes.length - 1];
       drawCityPin(ctx, project(lastRoute.toCoords), lastRoute.to, true);
       map.easeTo({ center: [88.0, 16.0], zoom: 3.3, duration: 900 });
 
-      if (videoEncoder && videoEncoder.state === "configured") {
-        setTimeout(() => finishMp4Encoding(), 900);
-      } else if (fallbackRecorder && fallbackRecorder.state === "recording") {
-        setTimeout(() => {
-          if (fallbackRecorder && fallbackRecorder.state === "recording") fallbackRecorder.stop();
-        }, 900);
+      if (!finishTimeoutId) {
+        if (videoEncoder && videoEncoder.state === "configured") {
+          finishTimeoutId = setTimeout(() => {
+            animState.playing = false;
+            finishMp4Encoding();
+          }, 900);
+        } else if (fallbackRecorder && fallbackRecorder.state === "recording") {
+          finishTimeoutId = setTimeout(() => {
+            animState.playing = false;
+            if (fallbackRecorder && fallbackRecorder.state === "recording") fallbackRecorder.stop();
+          }, 900);
+        } else {
+          finishTimeoutId = setTimeout(() => {
+            animState.playing = false;
+          }, 950);
+        }
       }
       setStatus(`Completed! Total distance: ${liveKm.toLocaleString()} KM`);
     }
 
-    // Bottom KM Odometer Pill scaled for 1080x1920
     ctx.save();
     const kmText = `${liveKm.toLocaleString()} KM`;
     ctx.font = "800 48px sans-serif";
@@ -1080,7 +1179,6 @@
     ctx.fillText(kmText, EXPORT_W / 2, 1819);
     ctx.restore();
 
-    // 3-Second Countdown Overlay scaled for 1080x1920
     if (animState.countdown > 0) {
       ctx.save();
       ctx.fillStyle = "rgba(11, 15, 23, 0.55)";
@@ -1095,16 +1193,22 @@
       ctx.restore();
     }
 
+    exportCtx.fillStyle = "#0d131d";
+    exportCtx.fillRect(0, 0, EXPORT_W, EXPORT_H);
+
     const mapCanvas = map.getCanvas();
-    exportCtx.clearRect(0, 0, EXPORT_W, EXPORT_H);
-    exportCtx.drawImage(mapCanvas, 0, 0, EXPORT_W, EXPORT_H);
+    if (mapCanvas && mapCanvas.width > 0 && mapCanvas.height > 0) {
+      exportCtx.drawImage(mapCanvas, 0, 0, EXPORT_W, EXPORT_H);
+    }
     exportCtx.drawImage(overlayCanvas, 0, 0, EXPORT_W, EXPORT_H);
 
     if (videoEncoder && videoEncoder.state === "configured") {
       captureFrameToMp4(now);
     }
 
-    requestAnimationFrame(loop);
+    if (animState.playing && runId === activeRunId) {
+      rafId = requestAnimationFrame(nextNow => loop(nextNow, runId));
+    }
   }
 
   renderLegList();
