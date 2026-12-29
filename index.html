@@ -385,17 +385,26 @@
   const overlayCanvas = document.getElementById("overlayCanvas");
   const ctx = overlayCanvas.getContext("2d");
 
+  // 100% API-key-free, watermark-free public map tile servers
   const MAP_STYLES = {
     terrain: {
       version: 8,
       sources: {
-        voyager: {
+        osm: {
           type: "raster",
-          tiles: ["https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png"],
+          tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+          tileSize: 256
+        },
+        hillshade: {
+          type: "raster",
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}"],
           tileSize: 256
         }
       },
-      layers: [{ id: "voyager", type: "raster", source: "voyager" }]
+      layers: [
+        { id: "osm", type: "raster", source: "osm" },
+        { id: "hillshade", type: "raster", source: "hillshade", paint: { "raster-opacity": 0.25 } }
+      ]
     },
     satellite: {
       version: 8,
@@ -405,27 +414,35 @@
           tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
           tileSize: 256
         },
-        labels: {
+        boundaries: {
           type: "raster",
-          tiles: ["https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png"],
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"],
           tileSize: 256
         }
       },
       layers: [
         { id: "esri", type: "raster", source: "esri" },
-        { id: "labels", type: "raster", source: "labels", paint: { "raster-opacity": 0.85 } }
+        { id: "boundaries", type: "raster", source: "boundaries", paint: { "raster-opacity": 0.9 } }
       ]
     },
     dark: {
       version: 8,
       sources: {
-        dark: {
+        darkbase: {
           type: "raster",
-          tiles: ["https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"],
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
+          tileSize: 256
+        },
+        darkref: {
+          type: "raster",
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"],
           tileSize: 256
         }
       },
-      layers: [{ id: "dark", type: "raster", source: "dark" }]
+      layers: [
+        { id: "darkbase", type: "raster", source: "darkbase" },
+        { id: "darkref", type: "raster", source: "darkref", paint: { "raster-opacity": 0.9 } }
+      ]
     }
   };
 
