@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Where I Went This Year — 9:16 Travel Reel Maker</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --border: #232f42;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --pink: #ec4899;
+      --orange: #f97316;
+      --green: #10b981;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    header {
+      width: 100%;
+      max-width: 1100px;
+      padding: 16px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: -0.02em; }
+    header span { font-size: 0.8rem; color: var(--muted); }
+
+    .app-grid {
+      width: 100%;
+      max-width: 1100px;
+      display: grid;
+      grid-template-columns: 1fr 380px;
+      gap: 24px;
+      padding: 20px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .app-grid { grid-template-columns: 1fr; }
+      .stage-col { order: -1; }
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+    }
+    .panel h2 { font-size: 0.95rem; margin-bottom: 12px; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 110px auto;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 540px) {
+      .form-row { grid-template-columns: 1fr 1fr; }
+    }
+    input, select, button {
+      background: #0f1520;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    button { cursor: pointer; font-weight: 600; transition: 0.15s ease; }
+    button:hover { opacity: 0.92; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-success { background: var(--green); border-color: var(--green); color: #052e16; }
+    .btn-danger { background: transparent; border-color: #3f242b; color: #f87171; padding: 6px 10px; font-size: 0.75rem; }
+    .btn-ghost { background: #1a2333; border-color: var(--border); color: #cbd5e1; padding: 7px 11px; font-size: 0.78rem; }
+
+    .leg-list {
+      max-height: 360px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 14px;
+      padding-right: 4px;
+    }
+    .leg-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #0e141f;
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+    }
+    .leg-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      margin-right: 8px;
+      text-transform: uppercase;
+    }
+    .badge-flight { background: rgba(59,130,246,0.2); color: #60a5fa; }
+    .badge-car { background: rgba(236,72,153,0.2); color: #f472b6; }
+    .badge-cruise { background: rgba(249,115,22,0.2); color: #fb923c; }
+    .badge-train { background: rgba(16,185,129,0.2); color: #34d399; }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .stage-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .reel-frame {
+      position: relative;
+      width: 340px;
+      height: 604px;
+      border-radius: 22px;
+      overflow: hidden;
+      border: 2px solid #263348;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+      background: #0d131d;
+    }
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    #overlayCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .maplibregl-ctrl-attrib, .maplibregl-ctrl-logo { display: none !important; }
+
+    .controls-bar {
+      width: 340px;
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+    }
+    .theme-bar {
+      width: 340px;
+      display: flex;
+      gap: 6px;
+    }
+    .theme-bar button { flex: 1; font-size: 0.78rem; padding: 8px; }
+    .theme-bar button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+    .status-text {
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+      min-height: 20px;
+    }
+
+    .modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.82);
+      z-index: 50;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal.open { display: flex; }
+    .modal-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px;
+      max-width: 360px;
+      width: 100%;
+      text-align: center;
+    }
+    .modal-card video {
+      width: 220px;
+      height: 391px;
+      border-radius: 12px;
+      margin: 12px auto;
+      background: #000;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Where I Went This Year</h1>
+  <span>9:16 Travel Reel Generator</span>
+</header>
+
+<div class="app-grid">
+  <div class="panel">
+    <h2>
+      <span>Your Itinerary (<span id="legCount">0</span> legs)</span>
+      <div style="display:flex; gap:6px;">
+        <button class="btn-ghost" onclick="loadSampleTrip()">Load 34-Leg Trip</button>
+        <button class="btn-danger" onclick="clearTrip()">Clear</button>
+      </div>
+    </h2>
+
+    <div class="form-row">
+      <input type="text" id="fromInput" placeholder="From (e.g. Bangalore)" />
+      <input type="text" id="toInput" placeholder="To (e.g. Jaipur)" />
+      <select id="modeInput">
+        <option value="flight">Flight</option>
+        <option value="car">Car</option>
+        <option value="train">Train</option>
+        <option value="cruise">Cruise</option>
+      </select>
+      <button class="btn-primary" onclick="addLeg()">+ Add</button>
+    </div>
+
+    <div class="leg-list" id="legList"></div>
+
+    <div class="toolbar">
+      <div style="display:flex; gap:8px; align-items:center;">
+        <label style="font-size:0.8rem; color:var(--muted);">Speed:</label>
+        <select id="speedSelect">
+          <option value="0.75">0.75x (Detailed)</option>
+          <option value="1" selected>1x (Normal)</option>
+          <option value="1.5">1.5x (Fast Reel)</option>
+          <option value="2">2x (Rapid)</option>
+        </select>
+      </div>
+      <button class="btn-primary" id="buildBtn" onclick="prepareAndPlay(false)">Build & Preview</button>
+    </div>
+  </div>
+
+  <div class="stage-col">
+    <div class="theme-bar">
+      <button class="active" data-theme="terrain" onclick="setTheme('terrain', this)">Terrain Atlas</button>
+      <button data-theme="satellite" onclick="setTheme('satellite', this)">Satellite</button>
+      <button data-theme="dark" onclick="setTheme('dark', this)">Dark Mode</button>
+    </div>
+
+    <div class="reel-frame" id="reelFrame">
+      <div id="map"></div>
+      <canvas id="overlayCanvas" width="720" height="1280"></canvas>
+    </div>
+
+    <div class="controls-bar">
+      <button class="btn-ghost" onclick="restartWithCountdown()">Restart</button>
+      <button class="btn-ghost" id="pauseBtn" onclick="togglePause()">Pause</button>
+      <button class="btn-success" id="exportBtn" onclick="startVideoExport()">Download</button>
+    </div>
+    <div class="status-text" id="statusText">Ready • Tap Download for clean 9:16 video</div>
+  </div>
+</div>
+
+<div class="modal" id="exportModal">
+  <div class="modal-card">
+    <h3 style="font-size:1rem; margin-bottom:4px;">Your 9:16 Travel Reel is Ready!</h3>
+    <p style="font-size:0.78rem; color:var(--muted);">If it didn't auto-save, tap the button below.</p>
+    <video id="previewVideo" controls playsinline loop></video>
+    <div style="display:flex; gap:8px; justify-content:center; margin-top:10px;">
+      <a id="manualDownloadLink" class="btn-primary" style="text-decoration:none; padding:10px 16px; border-radius:10px; font-size:0.85rem;">Save Video File</a>
+      <button class="btn-ghost" onclick="closeModal()">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const CITY_CACHE = {
+    "bangalore": [77.5946, 12.9716],
+    "bengaluru": [77.5946, 12.9716],
+    "ghaziabad": [77.4538, 28.6692],
+    "meerut": [77.7064, 28.9845],
+    "delhi": [77.2090, 28.6139],
+    "new delhi": [77.2090, 28.6139],
+    "jaipur": [75.7873, 26.9124],
+    "kochi": [76.2673, 9.9312],
+    "goa": [74.1240, 15.2993],
+    "indore": [75.8577, 22.7196],
+    "jodhpur": [73.0243, 26.2389],
+    "dehradun": [78.0322, 30.3165],
+    "singapore": [103.8198, 1.3521],
+    "da nang": [108.2022, 16.0544],
+    "hoi an": [108.3380, 15.8801],
+    "hanoi": [105.8342, 21.0278],
+    "ninh binh": [105.9745, 20.2506],
+    "lan ha bay": [107.0431, 20.7278],
+    "hampi": [76.4600, 15.3350],
+    "mumbai": [72.8777, 19.0760],
+    "pune": [73.8567, 18.5204],
+    "hyderabad": [78.4867, 17.3850],
+    "chennai": [80.2707, 13.0827],
+    "kolkata": [88.3639, 22.5726]
+  };
+
+  const MODE_COLORS = {
+    flight: "#3b82f6",
+    car: "#ec4899",
+    cruise: "#f97316",
+    train: "#10b981"
+  };
+
+  const DEFAULT_LEGS = [
+    { from: "Bangalore", to: "Ghaziabad", mode: "flight" },
+    { from: "Ghaziabad", to: "Meerut", mode: "car" },
+    { from: "Meerut", to: "Ghaziabad", mode: "car" },
+    { from: "Ghaziabad", to: "Delhi", mode: "car" },
+    { from: "Delhi", to: "Jaipur", mode: "car" },
+    { from: "Jaipur", to: "Delhi", mode: "flight" },
+    { from: "Delhi", to: "Jaipur", mode: "flight" },
+    { from: "Jaipur", to: "Bangalore", mode: "flight" },
+    { from: "Bangalore", to: "Kochi", mode: "flight" },
+    { from: "Kochi", to: "Goa", mode: "flight" },
+    { from: "Goa", to: "Indore", mode: "flight" },
+    { from: "Indore", to: "Jaipur", mode: "flight" },
+    { from: "Jaipur", to: "Jodhpur", mode: "car" },
+    { from: "Jodhpur", to: "Bangalore", mode: "flight" },
+    { from: "Bangalore", to: "Delhi", mode: "flight" },
+    { from: "Delhi", to: "Dehradun", mode: "car" },
+    { from: "Dehradun", to: "Bangalore", mode: "flight" },
+    { from: "Bangalore", to: "Jaipur", mode: "flight" },
+    { from: "Jaipur", to: "Bangalore", mode: "flight" },
+    { from: "Bangalore", to: "Singapore", mode: "flight" },
+    { from: "Singapore", to: "Da Nang", mode: "flight" },
+    { from: "Da Nang", to: "Hoi An", mode: "car" },
+    { from: "Hoi An", to: "Da Nang", mode: "car" },
+    { from: "Da Nang", to: "Hanoi", mode: "flight" },
+    { from: "Hanoi", to: "Ninh Binh", mode: "car" },
+    { from: "Ninh Binh", to: "Lan Ha Bay", mode: "cruise" },
+    { from: "Lan Ha Bay", to: "Ninh Binh", mode: "cruise" },
+    { from: "Ninh Binh", to: "Hanoi", mode: "car" },
+    { from: "Hanoi", to: "Bangalore", mode: "flight" },
+    { from: "Bangalore", to: "Hampi", mode: "car" },
+    { from: "Hampi", to: "Bangalore", mode: "car" },
+    { from: "Bangalore", to: "Jodhpur", mode: "flight" },
+    { from: "Jodhpur", to: "Jaipur", mode: "car" },
+    { from: "Jaipur", to: "Bangalore", mode: "flight" }
+  ];
+
+  let legs = JSON.parse(JSON.stringify(DEFAULT_LEGS));
+  let builtRoutes = [];
+  let currentTheme = "terrain";
+
+  let animState = {
+    playing: false,
+    paused: false,
+    countdown: 0,
+    legIndex: 0,
+    legProgress: 0,
+    completedKm: 0,
+    lastTime: 0
+  };
+
+  const exportCanvas = document.createElement("canvas");
+  exportCanvas.width = 720;
+  exportCanvas.height = 1280;
+  const exportCtx = exportCanvas.getContext("2d");
+
+  const overlayCanvas = document.getElementById("overlayCanvas");
+  const ctx = overlayCanvas.getContext("2d");
+
+  const MAP_STYLES = {
+    terrain: {
+      version: 8,
+      sources: {
+        voyager: {
+          type: "raster",
+          tiles: ["https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png"],
+          tileSize: 256
+        }
+      },
+      layers: [{ id: "voyager", type: "raster", source: "voyager" }]
+    },
+    satellite: {
+      version: 8,
+      sources: {
+        esri: {
+          type: "raster",
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+          tileSize: 256
+        },
+        labels: {
+          type: "raster",
+          tiles: ["https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png"],
+          tileSize: 256
+        }
+      },
+      layers: [
+        { id: "esri", type: "raster", source: "esri" },
+        { id: "labels", type: "raster", source: "labels", paint: { "raster-opacity": 0.85 } }
+      ]
+    },
+    dark: {
+      version: 8,
+      sources: {
+        dark: {
+          type: "raster",
+          tiles: ["https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"],
+          tileSize: 256
+        }
+      },
+      layers: [{ id: "dark", type: "raster", source: "dark" }]
+    }
+  };
+
+  const map = new maplibregl.Map({
+    container: "map",
+    style: MAP_STYLES.terrain,
+    center: [78.9629, 20.5937],
+    zoom: 4.2,
+    preserveDrawingBuffer: true,
+    attributionControl: false
+  });
+
+  function setTheme(theme, btn) {
+    currentTheme = theme;
+    document.querySelectorAll(".theme-bar button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    map.setStyle(MAP_STYLES[theme]);
+  }
+
+  function renderLegList() {
+    const list = document.getElementById("legList");
+    document.getElementById("legCount").textContent = legs.length;
+    list.innerHTML = legs.map((l, i) => `
+      <div class="leg-item">
+        <div>
+          <span class="leg-badge badge-${l.mode}">${l.mode}</span>
+          <strong>${i + 1}.</strong> ${l.from} &rarr; ${l.to}
+        </div>
+        <button class="btn-danger" onclick="removeLeg(${i})">X</button>
+      </div>
+    `).join("");
+  }
+
+  function addLeg() {
+    const fromEl = document.getElementById("fromInput");
+    const toEl = document.getElementById("toInput");
+    const modeEl = document.getElementById("modeInput");
+    const from = fromEl.value.trim();
+    const to = toEl.value.trim();
+    if (!from || !to) return;
+    legs.push({ from, to, mode: modeEl.value });
+    fromEl.value = to;
+    toEl.value = "";
+    renderLegList();
+  }
+
+  function removeLeg(idx) {
+    legs.splice(idx, 1);
+    renderLegList();
+  }
+
+  function clearTrip() {
+    legs = [];
+    builtRoutes = [];
+    animState.playing = false;
+    ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    renderLegList();
+  }
+
+  function loadSampleTrip() {
+    legs = JSON.parse(JSON.stringify(DEFAULT_LEGS));
+    renderLegList();
+    prepareAndPlay(false);
+  }
+
+  async function geocodeCity(name) {
+    const key = name.toLowerCase().trim();
+    if (CITY_CACHE[key]) return CITY_CACHE[key];
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(name)}`);
+    const data = await res.json();
+    if (data && data.length > 0) {
+      const coords = [parseFloat(data[0].lon), parseFloat(data[0].lat)];
+      CITY_CACHE[key] = coords;
+      return coords;
+    }
+    throw new Error(`Could not find location: ${name}`);
+  }
+
+  function haversineKm(c1, c2) {
+    const R = 6371;
+    const dLat = (c2[1] - c1[1]) * Math.PI / 180;
+    const dLon = (c2[0] - c1[0]) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+      Math.cos(c1[1] * Math.PI / 180) * Math.cos(c2[1] * Math.PI / 180) *
+      Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function buildFlightArc(c1, c2, steps = 60) {
+    const pts = [];
+    const dist = haversineKm(c1, c2);
+    const arcHeight = Math.min(dist * 0.0018, 5.5);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const lng = c1[0] + (c2[0] - c1[0]) * t;
+      const lat = c1[1] + (c2[1] - c1[1]) * t + Math.sin(Math.PI * t) * arcHeight;
+      pts.push([lng, lat]);
+    }
+    return { coords: pts, km: Math.round(dist) };
+  }
+
+  const routeCache = {};
+  async function buildGroundRoute(c1, c2, mode) {
+    const key = `${c1.join(",")}_${c2.join(",")}_${mode}`;
+    if (routeCache[key]) return routeCache[key];
+
+    if (mode === "car" || mode === "train") {
+      try {
+        const url = `https://router.project-osrm.org/route/v1/driving/${c1[0]},${c1[1]};${c2[0]},${c2[1]}?overview=simplified&geometries=geojson`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.routes && data.routes.length > 0) {
+          const coords = data.routes[0].geometry.coordinates;
+          const km = Math.round(data.routes[0].distance / 1000);
+          const result = { coords, km };
+          routeCache[key] = result;
+          return result;
+        }
+      } catch (e) {}
+    }
+
+    const pts = [];
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40;
+      const wave = mode === "cruise" ? Math.sin(t * Math.PI * 2) * 0.06 : 0;
+      pts.push([c1[0] + (c2[0] - c1[0]) * t + wave, c1[1] + (c2[1] - c1[1]) * t]);
+    }
+    const result = { coords: pts, km: Math.round(haversineKm(c1, c2) * 1.15) };
+    routeCache[key] = result;
+    return result;
+  }
+
+  function setStatus(msg) {
+    document.getElementById("statusText").textContent = msg;
+  }
+
+  async function prepareAndPlay(withRecording = false) {
+    if (legs.length === 0) {
+      setStatus("Add at least one leg first!");
+      return;
+    }
+    setStatus("Fetching cities & real highway routes...");
+    builtRoutes = [];
+
+    try {
+      for (let i = 0; i < legs.length; i++) {
+        const leg = legs[i];
+        const c1 = await geocodeCity(leg.from);
+        const c2 = await geocodeCity(leg.to);
+        const pathData = leg.mode === "flight"
+          ? buildFlightArc(c1, c2)
+          : await buildGroundRoute(c1, c2, leg.mode);
+
+        builtRoutes.push({
+          ...leg,
+          fromCoords: c1,
+          toCoords: c2,
+          coords: pathData.coords,
+          km: pathData.km
+        });
+      }
+    } catch (err) {
+      setStatus(err.message);
+      isExporting = false;
+      document.getElementById("exportBtn").disabled = false;
+      return;
+    }
+
+    map.jumpTo({ center: builtRoutes[0].fromCoords, zoom: 5.5 });
+    startCountdownAndAnimate(withRecording);
+  }
+
+  function restartWithCountdown() {
+    if (builtRoutes.length === 0) {
+      prepareAndPlay(false);
+      return;
+    }
+    map.jumpTo({ center: builtRoutes[0].fromCoords, zoom: 5.5 });
+    startCountdownAndAnimate(false);
+  }
+
+  function togglePause() {
+    animState.paused = !animState.paused;
+    document.getElementById("pauseBtn").textContent = animState.paused ? "Resume" : "Pause";
+    if (!animState.paused) {
+      animState.lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+  }
+
+  let recorder = null;
+  let recordedChunks = [];
+  let isExporting = false;
+
+  async function startVideoExport() {
+    if (isExporting) return;
+    isExporting = true;
+    document.getElementById("exportBtn").disabled = true;
+    await prepareAndPlay(true);
+  }
+
+  function beginMediaRecorder() {
+    recordedChunks = [];
+    const stream = exportCanvas.captureStream(30);
+    const mimeType = MediaRecorder.isTypeSupported("video/mp4")
+      ? "video/mp4"
+      : "video/webm;codecs=vp9";
+
+    recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 5000000 });
+    recorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+    recorder.onstop = () => {
+      const ext = mimeType.includes("mp4") ? "mp4" : "webm";
+      const blob = new Blob(recordedChunks, { type: mimeType });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `where-i-went-reel.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      const vid = document.getElementById("previewVideo");
+      vid.src = url;
+      const dlLink = document.getElementById("manualDownloadLink");
+      dlLink.href = url;
+      dlLink.download = `where-i-went-reel.${ext}`;
+      document.getElementById("exportModal").classList.add("open");
+
+      isExporting = false;
+      document.getElementById("exportBtn").disabled = false;
+      setStatus("Video exported! Ready for Instagram Reels.");
+    };
+    recorder.start();
+  }
+
+  function closeModal() {
+    document.getElementById("exportModal").classList.remove("open");
+  }
+
+  function startCountdownAndAnimate(withRecording) {
+    animState = {
+      playing: true,
+      paused: false,
+      countdown: 3,
+      legIndex: 0,
+      legProgress: 0,
+      completedKm: 0,
+      lastTime: performance.now()
+    };
+    document.getElementById("pauseBtn").textContent = "Pause";
+
+    if (withRecording) beginMediaRecorder();
+
+    const timer = setInterval(() => {
+      animState.countdown -= 1;
+      if (animState.countdown <= 0) {
+        clearInterval(timer);
+        animState.countdown = 0;
+        animState.lastTime = performance.now();
+        setStatus("Playing travel animation...");
+      }
+    }, 1000);
+
+    requestAnimationFrame(loop);
+  }
+
+  function project(lngLat) {
+    const p = map.project(lngLat);
+    return { x: p.x * (720 / 340), y: p.y * (1280 / 604) };
+  }
+
+  function drawVehicleIcon(ctx, x, y, angle, mode) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+
+    if (mode === "flight") {
+      ctx.fillStyle = "#ffffff";
+      ctx.shadowColor = "rgba(0,0,0,0.6)";
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(14, 0);
+      ctx.lineTo(-4, -12);
+      ctx.lineTo(-1, -3);
+      ctx.lineTo(-11, -6);
+      ctx.lineTo(-9, 0);
+      ctx.lineTo(-11, 6);
+      ctx.lineTo(-1, 3);
+      ctx.lineTo(-4, 12);
+      ctx.closePath();
+      ctx.fill();
+    } else if (mode === "car") {
+      ctx.fillStyle = "#ec4899";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-10, -6, 20, 12, 4);
+      ctx.fill();
+      ctx.stroke();
+    } else if (mode === "cruise") {
+      ctx.fillStyle = "#f97316";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(12, 0);
+      ctx.lineTo(4, -6);
+      ctx.lineTo(-10, -6);
+      ctx.lineTo(-10, 6);
+      ctx.lineTo(4, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#10b981";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-11, -5, 22, 10, 3);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCityPin(ctx, pt, label, active) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, active ? 7 : 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = active ? "#ffffff" : "#e2e8f0";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#0f172a";
+    ctx.stroke();
+
+    ctx.font = active ? "700 22px sans-serif" : "600 17px sans-serif";
+    const w = ctx.measureText(label).width;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.beginPath();
+    ctx.roundRect(pt.x - w / 2 - 10, pt.y - 36, w + 20, 26, 8);
+    ctx.fill();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.fillText(label, pt.x, pt.y - 17);
+    ctx.restore();
+  }
+
+  function loop(now) {
+    if (!animState.playing || animState.paused) return;
+
+    const dt = Math.min((now - animState.lastTime) / 1000, 0.1);
+    animState.lastTime = now;
+    const speedMult = parseFloat(document.getElementById("speedSelect").value);
+
+    ctx.clearRect(0, 0, 720, 1280);
+
+    for (let i = 0; i < animState.legIndex; i++) {
+      const r = builtRoutes[i];
+      ctx.beginPath();
+      r.coords.forEach((c, idx) => {
+        const p = project(c);
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.strokeStyle = MODE_COLORS[r.mode] || "#3b82f6";
+      ctx.lineWidth = r.mode === "flight" ? 4.5 : 5.5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      if (r.mode === "flight") ctx.setLineDash([10, 8]);
+      else ctx.setLineDash([]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    let liveKm = animState.completedKm;
+
+    if (animState.legIndex < builtRoutes.length) {
+      const cur = builtRoutes[animState.legIndex];
+
+      if (animState.countdown === 0) {
+        const legDuration = Math.max(0.85, Math.min(2.2, cur.km / 900)) / speedMult;
+        animState.legProgress += dt / legDuration;
+      }
+
+      const t = Math.min(animState.legProgress, 1);
+      const totalPts = cur.coords.length - 1;
+      const exactIdx = t * totalPts;
+      const idx0 = Math.floor(exactIdx);
+      const idx1 = Math.min(idx0 + 1, totalPts);
+      const segT = exactIdx - idx0;
+
+      ctx.beginPath();
+      for (let j = 0; j <= idx0; j++) {
+        const p = project(cur.coords[j]);
+        if (j === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      const cA = cur.coords[idx0];
+      const cB = cur.coords[idx1];
+      const curLng = cA[0] + (cB[0] - cA[0]) * segT;
+      const curLat = cA[1] + (cB[1] - cA[1]) * segT;
+      const headPt = project([curLng, curLat]);
+      ctx.lineTo(headPt.x, headPt.y);
+
+      ctx.strokeStyle = MODE_COLORS[cur.mode] || "#3b82f6";
+      ctx.lineWidth = 6;
+      ctx.lineCap = "round";
+      if (cur.mode === "flight") ctx.setLineDash([10, 8]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const targetZoom = cur.km > 1200 ? 4.3 : cur.km > 300 ? 5.6 : 7.2;
+      map.easeTo({
+        center: [curLng, curLat],
+        zoom: targetZoom,
+        duration: 120,
+        easing: x => x
+      });
+
+      const pA = project(cA);
+      const pB = project(cB);
+      const angle = Math.atan2(pB.y - pA.y, pB.x - pA.x);
+
+      drawCityPin(ctx, project(cur.fromCoords), cur.from, false);
+      if (t > 0.75) drawCityPin(ctx, project(cur.toCoords), cur.to, true);
+      drawVehicleIcon(ctx, headPt.x, headPt.y, angle, cur.mode);
+
+      liveKm += Math.round(cur.km * t);
+
+      if (animState.legProgress >= 1) {
+        animState.completedKm += cur.km;
+        animState.legIndex += 1;
+        animState.legProgress = 0;
+      }
+    } else {
+      const lastRoute = builtRoutes[builtRoutes.length - 1];
+      drawCityPin(ctx, project(lastRoute.toCoords), lastRoute.to, true);
+      map.easeTo({ center: [88.0, 16.0], zoom: 3.3, duration: 900 });
+
+      if (recorder && recorder.state === "recording") {
+        setTimeout(() => {
+          if (recorder && recorder.state === "recording") recorder.stop();
+        }, 1200);
+      }
+      setStatus(`Completed! Total distance: ${liveKm.toLocaleString()} KM`);
+    }
+
+    ctx.save();
+    const kmText = `${liveKm.toLocaleString()} KM`;
+    ctx.font = "800 32px sans-serif";
+    const boxW = Math.max(210, ctx.measureText(kmText).width + 54);
+    ctx.fillStyle = "rgba(11, 15, 23, 0.88)";
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(360 - boxW / 2, 1170, boxW, 64, 32);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.fillText(kmText, 360, 1213);
+    ctx.restore();
+
+    if (animState.countdown > 0) {
+      ctx.save();
+      ctx.fillStyle = "rgba(11, 15, 23, 0.55)";
+      ctx.fillRect(0, 0, 720, 1280);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 130px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(animState.countdown, 360, 660);
+      ctx.font = "600 26px sans-serif";
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fillText("Get Ready...", 360, 720);
+      ctx.restore();
+    }
+
+    const mapCanvas = map.getCanvas();
+    exportCtx.clearRect(0, 0, 720, 1280);
+    exportCtx.drawImage(mapCanvas, 0, 0, 720, 1280);
+    exportCtx.drawImage(overlayCanvas, 0, 0, 720, 1280);
+
+    requestAnimationFrame(loop);
+  }
+
+  renderLegList();
+  map.on("load", () => prepareAndPlay(false));
+</script>
+</body>
+</html>
