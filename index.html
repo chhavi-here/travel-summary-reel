@@ -246,6 +246,79 @@
       border-radius: 10px;
       font-size: 0.82rem;
     }
+    .leg-item.dragging {
+      opacity: 0.45;
+      border-style: dashed;
+      border-color: var(--accent);
+    }
+    .leg-item.drop-before {
+      box-shadow: inset 0 3px 0 var(--accent);
+    }
+    .leg-item.drop-after {
+      box-shadow: inset 0 -3px 0 var(--accent);
+    }
+    .leg-item.mismatch {
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.08);
+    }
+    .drag-handle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #64748b;
+      cursor: grab;
+      padding: 2px 4px 2px 0;
+      margin-right: 4px;
+      flex-shrink: 0;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .drag-handle:hover { color: #cbd5e1; }
+    .drag-handle:active { cursor: grabbing; }
+    .mismatch-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      background: rgba(245, 158, 11, 0.2);
+      color: #fbbf24;
+      margin-left: 6px;
+      flex-shrink: 0;
+      text-transform: uppercase;
+    }
+    .warning-banner {
+      display: none;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fcd34d;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.78rem;
+      line-height: 1.45;
+      margin-bottom: 12px;
+    }
+    .warning-banner.open { display: block; }
+    .warning-banner strong { color: #fde68a; }
+    .warning-banner ul { margin: 4px 0 0 18px; }
+    .ac-item-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ac-saved-pill {
+      font-size: 0.64rem;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.18);
+      color: #34d399;
+      flex-shrink: 0;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
     .leg-item.editing {
       flex-direction: column;
       align-items: stretch;
@@ -449,6 +522,7 @@
     <div class="form-hint" id="formHint">Type a city name to pick from search results.</div>
 
     <div class="leg-list" id="legList"></div>
+    <div class="warning-banner" id="warningBanner"></div>
 
     <div class="toolbar">
       <div style="display:flex; gap:8px; align-items:center;">
@@ -696,6 +770,30 @@
     editTo: null
   };
 
+  function scoreCityMatch(label, query, isSaved) {
+    const l = label.toLowerCase().trim();
+    const q = query.toLowerCase().trim();
+    const base = isSaved ? 0 : 3;
+    if (l.startsWith(q)) return base;
+    const words = l.split(/[\s,-]+/);
+    if (words.some(w => w.startsWith(q))) return base + 1;
+    return base + 2;
+  }
+
+  function sortCityResults(items, query) {
+    const q = query.toLowerCase().trim();
+    return items.slice().sort((a, b) => {
+      const sa = scoreCityMatch(a.label, q, a.isSaved);
+      const sb = scoreCityMatch(b.label, q, b.isSaved);
+      if (sa !== sb) return sa - sb;
+      const aExact = a.label.toLowerCase().trim() === q ? 0 : 1;
+      const bExact = b.label.toLowerCase().trim() === q ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      if (a.label.length !== b.label.length) return a.label.length - b.label.length;
+      return a.label.localeCompare(b.label);
+    });
+  }
+
   function getCachedSuggestions(query) {
     const q = query.toLowerCase().trim();
     if (q.length < 2) return [];
@@ -709,11 +807,11 @@
       out.push({
         label: titleCaseCity(key),
         sub: "Saved city",
-        coords
+        coords,
+        isSaved: true
       });
-      if (out.length >= 4) break;
     }
-    return out;
+    return sortCityResults(out, q).slice(0, 6);
   }
 
   function attachCityAutocomplete({ inputEl, dropdownEl, wrapEl, coordKey }) {
@@ -749,7 +847,10 @@
 
       let html = items.map((item, idx) => `
         <div class="ac-item" data-idx="${idx}">
-          <span class="ac-item-title">${escapeHtml(item.label)}</span>
+          <div class="ac-item-row">
+            <span class="ac-item-title">${escapeHtml(item.label)}</span>
+            ${item.isSaved ? `<span class="ac-saved-pill">Saved</span>` : ""}
+          </div>
           <span class="ac-item-sub">${escapeHtml(item.sub)}</span>
         </div>
       `).join("");
@@ -800,12 +901,17 @@
       debounceTimer = setTimeout(async () => {
         abortCtrl = new AbortController();
         try {
-          const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&q=${encodeURIComponent(q)}`;
+          const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=8&q=${encodeURIComponent(q)}`;
           const res = await fetch(url, { signal: abortCtrl.signal });
           const data = await res.json();
 
-          const merged = [];
-          const seen = new Set();
+          const merged = cached.slice();
+          const seenKeys = new Set(
+            cached.map(c => `${c.label.toLowerCase()}|${c.coords[0].toFixed(1)},${c.coords[1].toFixed(1)}`)
+          );
+          const seenCoords = new Set(
+            cached.map(c => `${c.coords[0].toFixed(2)},${c.coords[1].toFixed(2)}`)
+          );
 
           for (const row of (data || [])) {
             const addr = row.address || {};
@@ -826,20 +932,22 @@
             const lon = parseFloat(row.lon);
             const lat = parseFloat(row.lat);
             const dedupeKey = `${primary.toLowerCase()}|${lon.toFixed(1)},${lat.toFixed(1)}`;
-            if (seen.has(dedupeKey)) continue;
-            seen.add(dedupeKey);
+            const coordKey = `${lon.toFixed(2)},${lat.toFixed(2)}`;
+            if (seenKeys.has(dedupeKey) || seenCoords.has(coordKey)) continue;
+            seenKeys.add(dedupeKey);
+            seenCoords.add(coordKey);
 
             merged.push({
               label: primary,
               sub,
-              coords: [lon, lat]
+              coords: [lon, lat],
+              isSaved: Boolean(CITY_CACHE[primary.toLowerCase().trim()])
             });
           }
 
-          if (merged.length > 0) {
-            renderItems(merged, false);
-          } else if (cached.length > 0) {
-            renderItems(cached, false);
+          const ranked = sortCityResults(merged, q).slice(0, 8);
+          if (ranked.length > 0) {
+            renderItems(ranked, false);
           } else {
             renderItems([], false, "No matching cities found");
           }
@@ -916,6 +1024,38 @@
     }
   }
 
+  function cleanupEncoders() {
+    const vEnc = videoEncoder;
+    const aEnc = audioEncoder;
+    videoEncoder = null;
+    audioEncoder = null;
+    mp4Muxer = null;
+
+    if (vEnc) {
+      try {
+        if (vEnc.state !== "closed") vEnc.close();
+      } catch (e) {}
+    }
+    if (aEnc) {
+      try {
+        if (aEnc.state !== "closed") aEnc.close();
+      } catch (e) {}
+    }
+    if (fallbackRecorder) {
+      const rec = fallbackRecorder;
+      fallbackRecorder = null;
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      try {
+        if (rec.state === "recording") rec.stop();
+      } catch (e) {}
+    }
+    fallbackChunks = [];
+    isExporting = false;
+    const expBtn = document.getElementById("exportBtn");
+    if (expBtn) expBtn.disabled = getDiscontinuities().length > 0;
+  }
+
   function stopPreviousRun() {
     activeRunId++;
     if (countdownTimerId) {
@@ -931,6 +1071,11 @@
       finishTimeoutId = null;
     }
     animState.playing = false;
+    animState.paused = false;
+    cleanupEncoders();
+    try { map.stop(); } catch (e) {}
+    try { map.resize(); } catch (e) {}
+    ctx.clearRect(0, 0, EXPORT_W, EXPORT_H);
   }
 
   function setTheme(theme, btn) {
@@ -940,18 +1085,198 @@
     map.setStyle(MAP_STYLES[theme]);
   }
 
+  function normalizeCityName(name) {
+    return (name || "").toLowerCase().trim();
+  }
+
+  function getDiscontinuities() {
+    const issues = [];
+    for (let i = 0; i < legs.length - 1; i++) {
+      const endCity = normalizeCityName(legs[i].to);
+      const nextStart = normalizeCityName(legs[i + 1].from);
+      if (endCity !== nextStart) {
+        issues.push({
+          fromLegIdx: i,
+          toLegIdx: i + 1,
+          endCity: legs[i].to,
+          startCity: legs[i + 1].from
+        });
+      }
+    }
+    return issues;
+  }
+
+  function updateContinuityUI() {
+    const issues = getDiscontinuities();
+    const banner = document.getElementById("warningBanner");
+    const buildBtn = document.getElementById("buildBtn");
+    const exportBtn = document.getElementById("exportBtn");
+
+    if (issues.length > 0) {
+      const itemsHtml = issues.map(err =>
+        `<li>Leg <strong>${err.fromLegIdx + 1}</strong> ends in <strong>${escapeHtml(err.endCity)}</strong>, but Leg <strong>${err.toLegIdx + 1}</strong> starts in <strong>${escapeHtml(err.startCity)}</strong>.</li>`
+      ).join("");
+      banner.innerHTML = `<strong>Route gap detected:</strong> Fix mismatched leg connections before building or downloading:<ul>${itemsHtml}</ul>`;
+      banner.classList.add("open");
+      if (buildBtn) buildBtn.disabled = true;
+      if (exportBtn) exportBtn.disabled = true;
+    } else {
+      banner.innerHTML = "";
+      banner.classList.remove("open");
+      if (buildBtn) buildBtn.disabled = false;
+      if (exportBtn && !isExporting) exportBtn.disabled = false;
+    }
+    return issues;
+  }
+
+  function reorderLegs(fromIdx, toIdx) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= legs.length || toIdx >= legs.length) return;
+    editingIndex = -1;
+    const [moved] = legs.splice(fromIdx, 1);
+    legs.splice(toIdx, 0, moved);
+    renderLegList();
+
+    const issues = getDiscontinuities();
+    if (issues.length > 0) {
+      setStatus(`Reordered — ${issues.length} route mismatch${issues.length > 1 ? "es" : ""} found. Edit legs to match.`);
+    } else {
+      setStatus(`Reordered legs. Click "Build & Preview" to update the map.`);
+    }
+  }
+
+  let dragSrcIndex = null;
+
+  function attachLegDragEvents() {
+    const list = document.getElementById("legList");
+    const rows = Array.from(list.querySelectorAll(".leg-item[data-leg-idx]"));
+
+    function clearDropStyles() {
+      rows.forEach(r => {
+        r.classList.remove("drop-before", "drop-after", "dragging");
+      });
+    }
+
+    rows.forEach(row => {
+      const idx = parseInt(row.dataset.legIdx, 10);
+
+      row.addEventListener("dragstart", e => {
+        dragSrcIndex = idx;
+        row.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(idx));
+      });
+
+      row.addEventListener("dragover", e => {
+        if (dragSrcIndex === null || dragSrcIndex === idx) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = row.getBoundingClientRect();
+        const isBefore = e.clientY < rect.top + rect.height / 2;
+        row.classList.toggle("drop-before", isBefore);
+        row.classList.toggle("drop-after", !isBefore);
+      });
+
+      row.addEventListener("dragleave", () => {
+        row.classList.remove("drop-before", "drop-after");
+      });
+
+      row.addEventListener("drop", e => {
+        e.preventDefault();
+        if (dragSrcIndex === null || dragSrcIndex === idx) {
+          clearDropStyles();
+          return;
+        }
+        const rect = row.getBoundingClientRect();
+        const isBefore = e.clientY < rect.top + rect.height / 2;
+        let targetIdx = isBefore ? idx : idx + 1;
+        if (dragSrcIndex < targetIdx) targetIdx -= 1;
+        const src = dragSrcIndex;
+        dragSrcIndex = null;
+        clearDropStyles();
+        reorderLegs(src, targetIdx);
+      });
+
+      row.addEventListener("dragend", () => {
+        dragSrcIndex = null;
+        clearDropStyles();
+      });
+
+      // Touch drag support via handle for mobile
+      const handle = row.querySelector(".drag-handle");
+      if (handle) {
+        let touchSrc = null;
+        let touchTarget = null;
+        let touchBefore = true;
+
+        handle.addEventListener("touchstart", () => {
+          touchSrc = idx;
+          row.classList.add("dragging");
+        }, { passive: true });
+
+        handle.addEventListener("touchmove", e => {
+          if (touchSrc === null) return;
+          e.preventDefault();
+          const touch = e.touches[0];
+          rows.forEach(r => r.classList.remove("drop-before", "drop-after"));
+          const el = document.elementFromPoint(touch.clientX, touch.clientY);
+          const overRow = el ? el.closest(".leg-item[data-leg-idx]") : null;
+          if (!overRow) {
+            touchTarget = null;
+            return;
+          }
+          const overIdx = parseInt(overRow.dataset.legIdx, 10);
+          if (overIdx === touchSrc) {
+            touchTarget = null;
+            return;
+          }
+          const rect = overRow.getBoundingClientRect();
+          touchBefore = touch.clientY < rect.top + rect.height / 2;
+          touchTarget = overIdx;
+          overRow.classList.toggle("drop-before", touchBefore);
+          overRow.classList.toggle("drop-after", !touchBefore);
+        }, { passive: false });
+
+        handle.addEventListener("touchend", () => {
+          if (touchSrc !== null && touchTarget !== null) {
+            let finalIdx = touchBefore ? touchTarget : touchTarget + 1;
+            if (touchSrc < finalIdx) finalIdx -= 1;
+            const src = touchSrc;
+            touchSrc = null;
+            touchTarget = null;
+            clearDropStyles();
+            reorderLegs(src, finalIdx);
+          } else {
+            touchSrc = null;
+            touchTarget = null;
+            clearDropStyles();
+          }
+        });
+      }
+    });
+  }
+
   function renderLegList() {
     const list = document.getElementById("legList");
     document.getElementById("legCount").textContent = legs.length;
 
     if (editingIndex >= legs.length) editingIndex = -1;
 
+    const issues = getDiscontinuities();
+    const mismatchStartSet = new Set(issues.map(err => err.toLegIdx));
+
     list.innerHTML = legs.map((l, i) => {
+      const hasStartMismatch = mismatchStartSet.has(i);
+
       if (i === editingIndex) {
-        const lockFrom = i > 0;
+        // Lock start city to previous leg's end EXCEPT for leg 0 or when there is a mismatch to fix
+        const lockFrom = i > 0 && !hasStartMismatch;
         const fromVal = lockFrom ? legs[i - 1].to : l.from;
+        const noteText = lockFrom
+          ? `Start locked to leg ${i}'s end (${escapeHtml(fromVal)}).`
+          : (hasStartMismatch ? `Mismatch with leg ${i} (${escapeHtml(legs[i - 1].to)}). Edit start or destination to fix.` : "Editing first leg.");
+
         return `
-          <div class="leg-item editing" data-leg="${i}">
+          <div class="leg-item editing ${hasStartMismatch ? "mismatch" : ""}" data-leg="${i}">
             <div class="leg-edit-grid">
               <div class="ac-wrap ${lockFrom ? "locked" : ""}" id="editFromWrap">
                 <input type="text" id="editFromInput" value="${escapeHtml(fromVal)}" placeholder="From city" autocomplete="off" ${lockFrom ? "readonly" : ""} />
@@ -976,7 +1301,7 @@
               </select>
             </div>
             <div class="leg-edit-footer">
-              <span class="leg-edit-note">${lockFrom ? `Start locked to leg ${i}'s end (${escapeHtml(fromVal)}).` : "Editing first leg."}</span>
+              <span class="leg-edit-note">${noteText}</span>
               <div class="leg-actions">
                 <button class="btn-ghost" onclick="cancelEdit()">Cancel</button>
                 <button class="btn-primary" style="padding:6px 12px; font-size:0.75rem;" onclick="saveEdit(${i})">Save</button>
@@ -987,10 +1312,14 @@
       }
 
       return `
-        <div class="leg-item">
+        <div class="leg-item ${hasStartMismatch ? "mismatch" : ""}" draggable="true" data-leg-idx="${i}">
           <div class="leg-main">
+            <span class="drag-handle" title="Drag to reorder">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>
+            </span>
             <span class="leg-badge badge-${l.mode}">${l.mode}</span>
             <span class="leg-text"><strong>${i + 1}.</strong> ${escapeHtml(l.from)} &rarr; ${escapeHtml(l.to)}</span>
+            ${hasStartMismatch ? `<span class="mismatch-pill" title="Does not match previous leg's destination">Mismatch</span>` : ""}
           </div>
           <div class="leg-actions">
             <button class="btn-edit" onclick="editLeg(${i})">Edit</button>
@@ -1004,11 +1333,12 @@
       const leg = legs[editingIndex];
       const editFromEl = document.getElementById("editFromInput");
       const editToEl = document.getElementById("editToInput");
+      const canEditFrom = editFromEl && !editFromEl.readOnly;
 
       pendingCoords.editFrom = leg.fromCoords || null;
       pendingCoords.editTo = leg.toCoords || null;
 
-      if (editingIndex === 0 && editFromEl) {
+      if (canEditFrom) {
         const acF = attachCityAutocomplete({
           inputEl: editFromEl,
           dropdownEl: document.getElementById("editFromDropdown"),
@@ -1030,7 +1360,9 @@
       }
     }
 
+    attachLegDragEvents();
     syncFromInput();
+    updateContinuityUI();
   }
 
   function editLeg(idx) {
@@ -1053,7 +1385,8 @@
     const toEl = document.getElementById("editToInput");
     const modeEl = document.getElementById("editModeInput");
 
-    const newFrom = idx > 0 ? legs[idx - 1].to : fromEl.value.trim();
+    const fromEditable = fromEl && !fromEl.readOnly;
+    const newFrom = fromEditable ? fromEl.value.trim() : legs[idx - 1].to;
     const newTo = toEl.value.trim();
     const newMode = modeEl.value;
 
@@ -1062,9 +1395,9 @@
       return;
     }
 
-    const updatedFromCoords = idx > 0
-      ? (legs[idx - 1].toCoords || null)
-      : (pendingCoords.editFrom || (newFrom === leg.from ? leg.fromCoords : null));
+    const updatedFromCoords = fromEditable
+      ? (pendingCoords.editFrom || (newFrom === leg.from ? leg.fromCoords : null))
+      : (legs[idx - 1].toCoords || null);
 
     const updatedToCoords = pendingCoords.editTo || (newTo === leg.to ? leg.toCoords : null);
 
@@ -1076,8 +1409,8 @@
       ...(updatedToCoords ? { toCoords: updatedToCoords } : {})
     };
 
-    // Keep the next leg chained to this leg's end
-    if (idx + 1 < legs.length) {
+    // Only auto-propagate forward if the next leg was previously matching this leg's end
+    if (idx + 1 < legs.length && normalizeCityName(legs[idx + 1].from) === normalizeCityName(leg.to)) {
       legs[idx + 1].from = newTo;
       if (updatedToCoords) {
         legs[idx + 1].fromCoords = updatedToCoords;
@@ -1090,7 +1423,13 @@
     pendingCoords.editFrom = null;
     pendingCoords.editTo = null;
     renderLegList();
-    setStatus(`Updated leg ${idx + 1}. Click "Build & Preview" to refresh the map.`);
+
+    const issues = getDiscontinuities();
+    if (issues.length > 0) {
+      setStatus(`Saved leg ${idx + 1}, but ${issues.length} route mismatch${issues.length > 1 ? "es remain" : " remains"}.`);
+    } else {
+      setStatus(`Updated leg ${idx + 1}. Click "Build & Preview" to refresh the map.`);
+    }
   }
 
   function addLeg() {
@@ -1238,8 +1577,18 @@
       setStatus("Add at least one leg first!");
       return;
     }
+    const issues = updateContinuityUI();
+    if (issues.length > 0) {
+      setStatus(`Fix ${issues.length} mismatched leg connection${issues.length > 1 ? "s" : ""} before building.`);
+      return;
+    }
 
     stopPreviousRun();
+    if (withRecording) {
+      isExporting = true;
+      exportedBlob = null;
+      document.getElementById("exportBtn").disabled = true;
+    }
     const myRunId = activeRunId;
 
     setStatus("Fetching cities & real highway routes...");
@@ -1279,6 +1628,10 @@
   }
 
   function restartWithCountdown() {
+    if (updateContinuityUI().length > 0) {
+      setStatus("Fix mismatched leg connections before restarting.");
+      return;
+    }
     if (builtRoutes.length === 0) {
       prepareAndPlay(false);
       return;
@@ -1346,10 +1699,11 @@
   }
 
   async function startVideoExport() {
+    if (updateContinuityUI().length > 0) {
+      setStatus("Fix mismatched leg connections before downloading.");
+      return;
+    }
     if (isExporting) return;
-    isExporting = true;
-    exportedBlob = null;
-    document.getElementById("exportBtn").disabled = true;
     await prepareAndPlay(true);
   }
 
@@ -1391,34 +1745,54 @@
         };
       }
 
-      mp4Muxer = new Mp4Muxer.Muxer(muxerOptions);
+      const myMux = new Mp4Muxer.Muxer(muxerOptions);
+      mp4Muxer = myMux;
 
       videoEncoder = new VideoEncoder({
-        output: (chunk, meta) => mp4Muxer.addVideoChunk(chunk, meta),
-        error: e => console.error("VideoEncoder error:", e)
+        output: (chunk, meta) => { if (mp4Muxer === myMux) myMux.addVideoChunk(chunk, meta); },
+        error: e => {
+          console.error("VideoEncoder error:", e);
+          cleanupEncoders();
+          setStatus("Video encoder error. You can retry Download HD or Restart.");
+        }
       });
 
       // Constrained Baseline Profile Level 4.0 (avc1.42E028) + I420 4:2:0 pixels = 100% WhatsApp, Instagram, QuickTime, iOS & Android support
-      videoEncoder.configure({
-        codec: "avc1.42E028",
-        width: EXPORT_W,
-        height: EXPORT_H,
-        bitrate: 6_000_000,
-        framerate: EXPORT_FPS,
-        avc: { format: "avc" }
-      });
+      try {
+        videoEncoder.configure({
+          codec: "avc1.42E028",
+          width: EXPORT_W,
+          height: EXPORT_H,
+          bitrate: 6_000_000,
+          framerate: EXPORT_FPS,
+          avc: { format: "avc" }
+        });
+      } catch (e) {
+        console.error("VideoEncoder configure failed:", e);
+        cleanupEncoders();
+        startFallbackMediaRecorder();
+        return;
+      }
 
       if (hasAudioTrack) {
         audioEncoder = new AudioEncoder({
-          output: (chunk, meta) => mp4Muxer.addAudioChunk(chunk, meta),
-          error: e => console.error("AudioEncoder error:", e)
+          output: (chunk, meta) => { if (mp4Muxer === myMux) myMux.addAudioChunk(chunk, meta); },
+          error: e => {
+            console.error("AudioEncoder error:", e);
+            hasAudioTrack = false;
+          }
         });
-        audioEncoder.configure({
-          codec: "mp4a.40.2",
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          bitrate: 64000
-        });
+        try {
+          audioEncoder.configure({
+            codec: "mp4a.40.2",
+            sampleRate: 44100,
+            numberOfChannels: 1,
+            bitrate: 64000
+          });
+        } catch (e) {
+          hasAudioTrack = false;
+          audioEncoder = null;
+        }
       }
     } else {
       startFallbackMediaRecorder();
@@ -1432,43 +1806,52 @@
 
     if (videoEncoder.encodeQueueSize > 8) return;
 
-    const timestampUs = Math.round(encodeFrameIndex * (1_000_000 / EXPORT_FPS));
-    const durationUs = Math.round(1_000_000 / EXPORT_FPS);
+    try {
+      const timestampUs = Math.round(encodeFrameIndex * (1_000_000 / EXPORT_FPS));
+      const durationUs = Math.round(1_000_000 / EXPORT_FPS);
 
-    // Explicitly convert canvas pixels to YUV 4:2:0 (I420) so hardware decoders never produce black frames or WhatsApp rejection
-    const imgData = exportCtx.getImageData(0, 0, EXPORT_W, EXPORT_H);
-    const i420Buffer = rgbaToI420(imgData.data, EXPORT_W, EXPORT_H);
+      // Explicitly convert canvas pixels to YUV 4:2:0 (I420) so hardware decoders never produce black frames or WhatsApp rejection
+      const imgData = exportCtx.getImageData(0, 0, EXPORT_W, EXPORT_H);
+      const i420Buffer = rgbaToI420(imgData.data, EXPORT_W, EXPORT_H);
 
-    const frame = new VideoFrame(i420Buffer, {
-      format: "I420",
-      codedWidth: EXPORT_W,
-      codedHeight: EXPORT_H,
-      timestamp: timestampUs,
-      duration: durationUs
-    });
-    videoEncoder.encode(frame, { keyFrame: encodeFrameIndex % 30 === 0 });
-    frame.close();
-
-    if (hasAudioTrack && audioEncoder && audioEncoder.state === "configured") {
-      const samplesPerFrame = 1470;
-      const silentBuffer = new Float32Array(samplesPerFrame);
-      const audioData = new AudioData({
-        format: "f32",
-        sampleRate: 44100,
-        numberOfFrames: samplesPerFrame,
-        numberOfChannels: 1,
+      const frame = new VideoFrame(i420Buffer, {
+        format: "I420",
+        codedWidth: EXPORT_W,
+        codedHeight: EXPORT_H,
         timestamp: timestampUs,
-        data: silentBuffer
+        duration: durationUs
       });
-      audioEncoder.encode(audioData);
-      audioData.close();
-    }
+      videoEncoder.encode(frame, { keyFrame: encodeFrameIndex % 30 === 0 });
+      frame.close();
 
-    encodeFrameIndex++;
+      if (hasAudioTrack && audioEncoder && audioEncoder.state === "configured") {
+        const samplesPerFrame = 1470;
+        const silentBuffer = new Float32Array(samplesPerFrame);
+        const audioData = new AudioData({
+          format: "f32",
+          sampleRate: 44100,
+          numberOfFrames: samplesPerFrame,
+          numberOfChannels: 1,
+          timestamp: timestampUs,
+          data: silentBuffer
+        });
+        audioEncoder.encode(audioData);
+        audioData.close();
+      }
+
+      encodeFrameIndex++;
+    } catch (err) {
+      console.error("Frame capture error:", err);
+      cleanupEncoders();
+      setStatus("Could not capture video frame (browser blocked canvas read). Playback continues.");
+    }
   }
 
   async function finishMp4Encoding() {
-    if (!videoEncoder) return;
+    if (!videoEncoder || !mp4Muxer) {
+      cleanupEncoders();
+      return;
+    }
     const vEnc = videoEncoder;
     const aEnc = audioEncoder;
     const mux = mp4Muxer;
@@ -1477,19 +1860,25 @@
     mp4Muxer = null;
 
     setStatus("Finalizing 1080p HD MP4...");
-    await vEnc.flush();
-    vEnc.close();
+    try {
+      await vEnc.flush();
+      if (vEnc.state !== "closed") vEnc.close();
 
-    if (aEnc && aEnc.state === "configured") {
-      await aEnc.flush();
-      aEnc.close();
+      if (aEnc && aEnc.state === "configured") {
+        await aEnc.flush();
+        if (aEnc.state !== "closed") aEnc.close();
+      }
+
+      mux.finalize();
+
+      const buffer = mux.target.buffer;
+      exportedBlob = new Blob([buffer], { type: "video/mp4" });
+      deliverExportedVideo(exportedBlob, "mp4");
+    } catch (err) {
+      console.error("MP4 finalize error:", err);
+      cleanupEncoders();
+      setStatus("Failed to finalize MP4. Try clicking Restart or Download HD again.");
     }
-
-    mux.finalize();
-
-    const buffer = mux.target.buffer;
-    exportedBlob = new Blob([buffer], { type: "video/mp4" });
-    deliverExportedVideo(exportedBlob, "mp4");
   }
 
   let fallbackRecorder = null;
@@ -1819,11 +2208,15 @@
     exportCtx.fillStyle = "#0d131d";
     exportCtx.fillRect(0, 0, EXPORT_W, EXPORT_H);
 
-    const mapCanvas = map.getCanvas();
-    if (mapCanvas && mapCanvas.width > 0 && mapCanvas.height > 0) {
-      exportCtx.drawImage(mapCanvas, 0, 0, EXPORT_W, EXPORT_H);
+    try {
+      const mapCanvas = map.getCanvas();
+      if (mapCanvas && mapCanvas.width > 0 && mapCanvas.height > 0) {
+        exportCtx.drawImage(mapCanvas, 0, 0, EXPORT_W, EXPORT_H);
+      }
+      exportCtx.drawImage(overlayCanvas, 0, 0, EXPORT_W, EXPORT_H);
+    } catch (err) {
+      console.error("Canvas composite error:", err);
     }
-    exportCtx.drawImage(overlayCanvas, 0, 0, EXPORT_W, EXPORT_H);
 
     if (videoEncoder && videoEncoder.state === "configured") {
       captureFrameToMp4(now);
