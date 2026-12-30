@@ -88,6 +88,38 @@
       header {
         padding: 12px 14px;
       }
+      body {
+        padding-bottom: 64px;
+      }
+    }
+    .tl-progress {
+      width: 100%;
+      height: 8px;
+      background: #0f1520;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      margin: 10px 0 6px;
+    }
+    .tl-progress-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+    .tl-field {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin: 10px 0;
+      text-align: left;
+      font-size: 0.82rem;
+      color: #cbd5e1;
+    }
+    .tl-field select {
+      min-width: 140px;
+      padding: 7px 10px;
     }
     .panel h2 { font-size: 0.95rem; margin-bottom: 12px; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
     .form-row {
@@ -448,6 +480,38 @@
       min-height: 20px;
     }
 
+    .undo-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%) translateY(24px);
+      background: #162032;
+      border: 1px solid #334155;
+      color: #f1f5f9;
+      padding: 10px 14px;
+      border-radius: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.82rem;
+      z-index: 60;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .undo-toast.open {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+      pointer-events: auto;
+    }
+    .undo-toast button {
+      padding: 5px 10px;
+      font-size: 0.76rem;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
     .modal {
       display: none;
       position: fixed;
@@ -489,10 +553,12 @@
   <div class="panel">
     <h2>
       <span>Your Itinerary (<span id="legCount">0</span> legs)</span>
-      <div style="display:flex; gap:6px;">
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button class="btn-ghost" onclick="openTimelineImport()">Import Timeline</button>
         <button class="btn-ghost" onclick="loadSampleTrip()">Load 34-Leg Trip</button>
         <button class="btn-danger" onclick="clearTrip()">Clear</button>
       </div>
+      <input type="file" id="timelineFileInput" accept=".json,application/json" style="display:none;" onchange="handleTimelineFileSelected(event)" />
     </h2>
 
     <div class="form-row">
@@ -572,6 +638,46 @@
   </div>
 </div>
 
+<div class="modal" id="timelineModal">
+  <div class="modal-card" style="text-align:left; max-width:390px;">
+    <h3 style="font-size:1rem; margin-bottom:4px; text-align:center;">Import Google Maps Timeline</h3>
+    <p style="font-size:0.76rem; color:var(--muted); text-align:center; margin-bottom:10px;">
+      Supports <strong>Timeline.json</strong>, Takeout <strong>Semantic Location History</strong>, and <strong>Records.json</strong>. Runs privately in your browser and keeps only city changes.
+    </p>
+    <div id="tlFileInfo" style="font-size:0.78rem; color:#e2e8f0; background:#0e141f; border:1px solid var(--border); padding:8px 10px; border-radius:8px; margin-bottom:10px;">
+      No file loaded yet.
+    </div>
+    <div class="tl-field">
+      <label for="tlYearSelect">Year filter</label>
+      <select id="tlYearSelect">
+        <option value="all">All dates</option>
+      </select>
+    </div>
+    <div class="tl-field">
+      <label for="tlDistSelect">Min city jump</label>
+      <select id="tlDistSelect">
+        <option value="25">25 km (Detailed)</option>
+        <option value="40" selected>40 km (City changes)</option>
+        <option value="60">60 km (Major jumps)</option>
+      </select>
+    </div>
+    <div class="tl-progress" id="tlProgressWrap" style="display:none;">
+      <div class="tl-progress-bar" id="tlProgressBar"></div>
+    </div>
+    <div id="tlStatus" style="font-size:0.76rem; color:var(--muted); min-height:18px; margin-bottom:10px;"></div>
+    <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
+      <button class="btn-ghost" onclick="document.getElementById('timelineFileInput').click()">Choose JSON</button>
+      <button class="btn-ghost" onclick="closeTimelineModal()">Cancel</button>
+      <button class="btn-primary" id="tlImportBtn" onclick="runTimelineImport()" disabled>Import Cities</button>
+    </div>
+  </div>
+</div>
+
+<div class="undo-toast" id="undoToast">
+  <span id="undoToastMsg">Removed</span>
+  <button type="button" onclick="performUndo()">Undo</button>
+</div>
+
 <script>
   const EXPORT_W = 1080;
   const EXPORT_H = 1920;
@@ -603,6 +709,31 @@
     "chennai": [80.2707, 13.0827],
     "kolkata": [88.3639, 22.5726]
   };
+
+  const CUSTOM_CITY_STORAGE_KEY = "wiy_custom_cities_v1";
+  try {
+    const savedRaw = localStorage.getItem(CUSTOM_CITY_STORAGE_KEY);
+    if (savedRaw) {
+      const savedObj = JSON.parse(savedRaw);
+      for (const [k, v] of Object.entries(savedObj || {})) {
+        if (Array.isArray(v) && v.length === 2 && isFinite(v[0]) && isFinite(v[1])) {
+          CITY_CACHE[k.toLowerCase().trim()] = [Number(v[0]), Number(v[1])];
+        }
+      }
+    }
+  } catch (e) {}
+
+  function saveCityToCache(name, coords) {
+    const key = (name || "").toLowerCase().trim();
+    if (!key || !Array.isArray(coords) || coords.length !== 2) return;
+    saveCityToCache(key, coords);
+    try {
+      const savedRaw = localStorage.getItem(CUSTOM_CITY_STORAGE_KEY);
+      const savedObj = savedRaw ? JSON.parse(savedRaw) : {};
+      savedObj[key] = coords;
+      localStorage.setItem(CUSTOM_CITY_STORAGE_KEY, JSON.stringify(savedObj));
+    } catch (e) {}
+  }
 
   const MODE_COLORS = {
     flight: "#3b82f6",
@@ -832,7 +963,7 @@
 
     function selectItem(item) {
       inputEl.value = item.label;
-      CITY_CACHE[item.label.toLowerCase().trim()] = item.coords;
+      saveCityToCache(item.label, item.coords);
       setPicked(item.coords);
       close();
     }
@@ -1170,6 +1301,9 @@
         if (dragSrcIndex === null || dragSrcIndex === idx) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
+        const listRect = list.getBoundingClientRect();
+        if (e.clientY < listRect.top + 36) list.scrollTop -= 10;
+        else if (e.clientY > listRect.bottom - 36) list.scrollTop += 10;
         const rect = row.getBoundingClientRect();
         const isBefore = e.clientY < rect.top + rect.height / 2;
         row.classList.toggle("drop-before", isBefore);
@@ -1217,6 +1351,9 @@
           if (touchSrc === null) return;
           e.preventDefault();
           const touch = e.touches[0];
+          const listRect = list.getBoundingClientRect();
+          if (touch.clientY < listRect.top + 36) list.scrollTop -= 10;
+          else if (touch.clientY > listRect.bottom - 36) list.scrollTop += 10;
           rows.forEach(r => r.classList.remove("drop-before", "drop-after"));
           const el = document.elementFromPoint(touch.clientX, touch.clientY);
           const overRow = el ? el.closest(".leg-item[data-leg-idx]") : null;
@@ -1462,7 +1599,39 @@
     toEl.focus();
   }
 
+  let undoSnapshot = null;
+  let undoTimerId = null;
+
+  function showUndoToast(msg, snapshot) {
+    undoSnapshot = snapshot;
+    const toast = document.getElementById("undoToast");
+    document.getElementById("undoToastMsg").textContent = msg;
+    toast.classList.add("open");
+    if (undoTimerId) clearTimeout(undoTimerId);
+    undoTimerId = setTimeout(() => {
+      toast.classList.remove("open");
+      undoSnapshot = null;
+      undoTimerId = null;
+    }, 5000);
+  }
+
+  function performUndo() {
+    if (!undoSnapshot) return;
+    legs = JSON.parse(JSON.stringify(undoSnapshot));
+    undoSnapshot = null;
+    if (undoTimerId) {
+      clearTimeout(undoTimerId);
+      undoTimerId = null;
+    }
+    document.getElementById("undoToast").classList.remove("open");
+    editingIndex = -1;
+    renderLegList();
+    setStatus("Restored itinerary.");
+  }
+
   function removeLeg(idx) {
+    const prevLegs = JSON.parse(JSON.stringify(legs));
+    const removed = legs[idx];
     if (editingIndex === idx) editingIndex = -1;
     else if (editingIndex > idx) editingIndex -= 1;
 
@@ -1479,9 +1648,14 @@
     }
 
     renderLegList();
+    if (removed) {
+      showUndoToast(`Removed ${removed.from} → ${removed.to}`, prevLegs);
+    }
   }
 
   function clearTrip() {
+    if (legs.length === 0) return;
+    const prevLegs = JSON.parse(JSON.stringify(legs));
     stopPreviousRun();
     legs = [];
     builtRoutes = [];
@@ -1492,6 +1666,7 @@
     toAC.setPicked(null);
     ctx.clearRect(0, 0, EXPORT_W, EXPORT_H);
     renderLegList();
+    showUndoToast(`Cleared ${prevLegs.length} leg${prevLegs.length > 1 ? "s" : ""}`, prevLegs);
   }
 
   function loadSampleTrip() {
@@ -1508,7 +1683,7 @@
     const data = await res.json();
     if (data && data.length > 0) {
       const coords = [parseFloat(data[0].lon), parseFloat(data[0].lat)];
-      CITY_CACHE[key] = coords;
+      saveCityToCache(key, coords);
       return coords;
     }
     throw new Error(`Could not find location: ${name}`);
@@ -1524,13 +1699,34 @@
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
-  function buildFlightArc(c1, c2, steps = 60) {
+  const MODE_SPEED_KMH = {
+    flight: 800,
+    train: 90,
+    car: 70,
+    cruise: 35
+  };
+
+  function getLegDurationSec(km, mode, speedMult) {
+    const speedKmh = MODE_SPEED_KMH[mode] || 70;
+    const realHours = Math.max(0.1, km) / speedKmh;
+    // Proportional to real travel time (0.48s per hour at 1x speed), no cramped 2.2s ceiling
+    const baseSec = Math.max(0.85, realHours * 0.48);
+    return Math.min(12.0, baseSec) / speedMult;
+  }
+
+  function buildFlightArc(c1, c2) {
     const pts = [];
     const dist = haversineKm(c1, c2);
-    const arcHeight = Math.min(dist * 0.0018, 5.5);
+    // More segments for longer flights so arcs stay smooth without faceted jumps
+    const steps = Math.max(60, Math.min(240, Math.round(dist / 35)));
+    const arcHeight = Math.min(dist * 0.0018, 6.5);
+    // Take shortest path across the antimeridian (±180°) for Pacific flights
+    let dLng = c2[0] - c1[0];
+    if (dLng > 180) dLng -= 360;
+    if (dLng < -180) dLng += 360;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const lng = c1[0] + (c2[0] - c1[0]) * t;
+      const lng = c1[0] + dLng * t;
       const lat = c1[1] + (c2[1] - c1[1]) * t + Math.sin(Math.PI * t) * arcHeight;
       pts.push([lng, lat]);
     }
@@ -1707,12 +1903,43 @@
     await prepareAndPlay(true);
   }
 
+  let captureErrorCount = 0;
+
+  async function pickSupportedVideoCodec() {
+    if (typeof VideoEncoder === "undefined" || typeof VideoEncoder.isConfigSupported !== "function") {
+      return null;
+    }
+    const candidates = [
+      "avc1.42E028", // Constrained Baseline L4.0 (best WhatsApp/iOS/Android compatibility)
+      "avc1.42001f", // Baseline L3.1
+      "avc1.4D002A", // Main L4.2
+      "avc1.640028"  // High L4.0
+    ];
+    for (const codec of candidates) {
+      try {
+        const res = await VideoEncoder.isConfigSupported({
+          codec,
+          width: EXPORT_W,
+          height: EXPORT_H,
+          bitrate: 6_000_000,
+          framerate: EXPORT_FPS,
+          avc: { format: "avc" }
+        });
+        if (res && res.supported) return codec;
+      } catch (e) {}
+    }
+    return null;
+  }
+
   async function beginMp4Encoding() {
     encodeFrameIndex = 0;
     lastCaptureTime = 0;
+    captureErrorCount = 0;
     hasAudioTrack = false;
 
-    if (typeof VideoEncoder !== "undefined" && typeof Mp4Muxer !== "undefined") {
+    const supportedCodec = (typeof Mp4Muxer !== "undefined") ? await pickSupportedVideoCodec() : null;
+
+    if (supportedCodec) {
       if (typeof AudioEncoder !== "undefined" && typeof AudioData !== "undefined") {
         try {
           const support = await AudioEncoder.isConfigSupported({
@@ -1752,15 +1979,22 @@
         output: (chunk, meta) => { if (mp4Muxer === myMux) myMux.addVideoChunk(chunk, meta); },
         error: e => {
           console.error("VideoEncoder error:", e);
+          const encodedAny = encodeFrameIndex > 0;
           cleanupEncoders();
-          setStatus("Video encoder error. You can retry Download HD or Restart.");
+          if (!encodedAny && animState.playing) {
+            isExporting = true;
+            document.getElementById("exportBtn").disabled = true;
+            startFallbackMediaRecorder();
+            setStatus("Switched to compatibility recorder...");
+          } else {
+            setStatus("Video encoder error. Try Restart or Download HD again.");
+          }
         }
       });
 
-      // Constrained Baseline Profile Level 4.0 (avc1.42E028) + I420 4:2:0 pixels = 100% WhatsApp, Instagram, QuickTime, iOS & Android support
       try {
         videoEncoder.configure({
-          codec: "avc1.42E028",
+          codec: supportedCodec,
           width: EXPORT_W,
           height: EXPORT_H,
           bitrate: 6_000_000,
@@ -1770,6 +2004,8 @@
       } catch (e) {
         console.error("VideoEncoder configure failed:", e);
         cleanupEncoders();
+        isExporting = true;
+        document.getElementById("exportBtn").disabled = true;
         startFallbackMediaRecorder();
         return;
       }
@@ -1839,11 +2075,15 @@
         audioData.close();
       }
 
+      captureErrorCount = 0;
       encodeFrameIndex++;
     } catch (err) {
+      captureErrorCount++;
       console.error("Frame capture error:", err);
-      cleanupEncoders();
-      setStatus("Could not capture video frame (browser blocked canvas read). Playback continues.");
+      if (captureErrorCount >= 3) {
+        cleanupEncoders();
+        setStatus("Could not capture video frame on this browser. Try Safari/Chrome desktop or Restart.");
+      }
     }
   }
 
@@ -1885,22 +2125,53 @@
   let fallbackChunks = [];
   function startFallbackMediaRecorder() {
     fallbackChunks = [];
+    if (typeof MediaRecorder === "undefined" || typeof exportCanvas.captureStream !== "function") {
+      cleanupEncoders();
+      setStatus("Video export is not supported in this browser. Try Chrome or Safari.");
+      return;
+    }
     const stream = exportCanvas.captureStream(EXPORT_FPS);
-    const mimeType = MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
-      ? "video/mp4;codecs=avc1"
-      : "video/webm";
-    fallbackRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 });
-    fallbackRecorder.ondataavailable = e => { if (e.data.size > 0) fallbackChunks.push(e.data); };
-    fallbackRecorder.onstop = () => {
-      const ext = mimeType.includes("mp4") ? "mp4" : "webm";
-      exportedBlob = new Blob(fallbackChunks, { type: mimeType });
-      deliverExportedVideo(exportedBlob, ext);
-    };
-    fallbackRecorder.start();
+    const mimeCandidates = [
+      "video/mp4;codecs=avc1",
+      "video/mp4",
+      "video/webm;codecs=vp9",
+      "video/webm;codecs=vp8",
+      "video/webm"
+    ];
+    let mimeType = "";
+    for (const m of mimeCandidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) {
+        mimeType = m;
+        break;
+      }
+    }
+    try {
+      fallbackRecorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 })
+        : new MediaRecorder(stream);
+      fallbackRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) fallbackChunks.push(e.data); };
+      fallbackRecorder.onstop = () => {
+        const finalType = mimeType || "video/webm";
+        const ext = finalType.includes("mp4") ? "mp4" : "webm";
+        exportedBlob = new Blob(fallbackChunks, { type: finalType });
+        deliverExportedVideo(exportedBlob, ext);
+      };
+      fallbackRecorder.start(250);
+    } catch (err) {
+      console.error("MediaRecorder error:", err);
+      cleanupEncoders();
+      setStatus("Could not start video recorder on this browser.");
+    }
   }
 
+  let lastExportUrl = null;
   function deliverExportedVideo(blob, ext) {
+    if (lastExportUrl) {
+      try { URL.revokeObjectURL(lastExportUrl); } catch (e) {}
+      lastExportUrl = null;
+    }
     const url = URL.createObjectURL(blob);
+    lastExportUrl = url;
     const filename = `where-i-went-reel-1080p.${ext}`;
 
     const a = document.createElement("a");
@@ -1981,7 +2252,10 @@
 
   function project(lngLat) {
     const p = map.project(lngLat);
-    return { x: p.x * (EXPORT_W / 340), y: p.y * (EXPORT_H / 604) };
+    const cont = map.getContainer();
+    const w = (cont && cont.clientWidth) ? cont.clientWidth : 340;
+    const h = (cont && cont.clientHeight) ? cont.clientHeight : 604;
+    return { x: p.x * (EXPORT_W / w), y: p.y * (EXPORT_H / h) };
   }
 
   function drawVehicleIcon(ctx, x, y, angle, mode) {
@@ -2094,7 +2368,7 @@
       const cur = builtRoutes[animState.legIndex];
 
       if (animState.countdown === 0) {
-        const legDuration = Math.max(0.85, Math.min(2.2, cur.km / 900)) / speedMult;
+        const legDuration = getLegDurationSec(cur.km, cur.mode, speedMult);
         animState.legProgress += dt / legDuration;
       }
 
@@ -2125,12 +2399,18 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const targetZoom = cur.km > 1200 ? 4.3 : cur.km > 300 ? 5.6 : 7.2;
-      map.easeTo({
+      const targetZoom = cur.km > 5000 ? 3.0
+        : cur.km > 2500 ? 3.6
+        : cur.km > 1200 ? 4.3
+        : cur.km > 300 ? 5.6
+        : 7.2;
+      const currentZoom = map.getZoom();
+      const zoomBlend = 1 - Math.exp(-3.5 * dt);
+      const nextZoom = currentZoom + (targetZoom - currentZoom) * zoomBlend;
+      // jumpTo with our own per-frame blend eliminates easeTo tween-restart jitter
+      map.jumpTo({
         center: [curLng, curLat],
-        zoom: targetZoom,
-        duration: 120,
-        easing: x => x
+        zoom: nextZoom
       });
 
       const pA = project(cA);
@@ -2152,23 +2432,40 @@
     } else {
       const lastRoute = builtRoutes[builtRoutes.length - 1];
       drawCityPin(ctx, project(lastRoute.toCoords), lastRoute.to, true);
-      map.easeTo({ center: [88.0, 16.0], zoom: 3.3, duration: 900 });
 
       if (!finishTimeoutId) {
+        // Compute trip bounding box ONCE so pins & map stay perfectly aligned during zoom-out
+        let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity;
+        for (const r of builtRoutes) {
+          for (const c of r.coords) {
+            if (c[0] < minLng) minLng = c[0];
+            if (c[0] > maxLng) maxLng = c[0];
+            if (c[1] < minLat) minLat = c[1];
+            if (c[1] > maxLat) maxLat = c[1];
+          }
+        }
+        if (isFinite(minLng) && isFinite(maxLng) && isFinite(minLat) && isFinite(maxLat)) {
+          map.fitBounds([[minLng, minLat], [maxLng, maxLat]], {
+            padding: { top: 80, bottom: 130, left: 45, right: 45 },
+            maxZoom: 6.2,
+            duration: 900
+          });
+        }
+
         if (videoEncoder && videoEncoder.state === "configured") {
           finishTimeoutId = setTimeout(() => {
             animState.playing = false;
             finishMp4Encoding();
-          }, 900);
+          }, 1800);
         } else if (fallbackRecorder && fallbackRecorder.state === "recording") {
           finishTimeoutId = setTimeout(() => {
             animState.playing = false;
             if (fallbackRecorder && fallbackRecorder.state === "recording") fallbackRecorder.stop();
-          }, 900);
+          }, 1800);
         } else {
           finishTimeoutId = setTimeout(() => {
             animState.playing = false;
-          }, 950);
+          }, 1450);
         }
       }
       setStatus(`Completed! Total distance: ${liveKm.toLocaleString()} KM`);
@@ -2225,6 +2522,331 @@
     if (animState.playing && runId === activeRunId) {
       rafId = requestAnimationFrame(nextNow => loop(nextNow, runId));
     }
+  }
+
+  // =========================================================
+  // Google Maps Timeline JSON Importer (city changes only)
+  // =========================================================
+  let tlParsedEvents = [];
+  let tlAbort = false;
+
+  function openTimelineImport() {
+    document.getElementById("timelineModal").classList.add("open");
+    document.getElementById("tlStatus").textContent = tlParsedEvents.length
+      ? "Adjust filters and click Import Cities."
+      : "Choose your Google Maps Timeline JSON export.";
+  }
+
+  function closeTimelineModal() {
+    tlAbort = true;
+    document.getElementById("timelineModal").classList.remove("open");
+    document.getElementById("tlProgressWrap").style.display = "none";
+  }
+
+  function parseLatLngString(str) {
+    if (!str || typeof str !== "string") return null;
+    const nums = str.match(/-?\d+(?:\.\d+)?/g);
+    if (!nums || nums.length < 2) return null;
+    const lat = parseFloat(nums[0]);
+    const lng = parseFloat(nums[1]);
+    if (!isFinite(lat) || !isFinite(lng)) return null;
+    return [lng, lat];
+  }
+
+  function mapGoogleActivityMode(rawType, distKm) {
+    const t = (rawType || "").toUpperCase();
+    if (t.includes("FLY") || t.includes("AIR")) return "flight";
+    if (t.includes("TRAIN") || t.includes("RAIL") || t.includes("SUBWAY") || t.includes("TRAM")) return "train";
+    if (t.includes("FERRY") || t.includes("SAIL") || t.includes("BOAT") || t.includes("CRUISE")) return "cruise";
+    if (t.includes("VEHICLE") || t.includes("DRIV") || t.includes("BUS") || t.includes("CAR") || t.includes("MOTORCYCLE") || t.includes("TAXI")) return "car";
+    return distKm > 450 ? "flight" : "car";
+  }
+
+  function parseGoogleTimelineJson(data) {
+    const events = [];
+
+    // Format 1: New on-device Timeline.json (semanticSegments)
+    if (Array.isArray(data.semanticSegments)) {
+      for (const seg of data.semanticSegments) {
+        const time = seg.startTime || seg.endTime || "";
+        if (seg.visit && seg.visit.topCandidate && seg.visit.topCandidate.placeLocation) {
+          const coords = parseLatLngString(seg.visit.topCandidate.placeLocation.latLng);
+          if (coords) events.push({ coords, time, modeHint: "" });
+        }
+        if (seg.activity) {
+          const modeHint = (seg.activity.topCandidate && seg.activity.topCandidate.type) || "";
+          const cStart = seg.activity.start ? parseLatLngString(seg.activity.start.latLng) : null;
+          const cEnd = seg.activity.end ? parseLatLngString(seg.activity.end.latLng) : null;
+          if (cStart) events.push({ coords: cStart, time, modeHint });
+          if (cEnd) events.push({ coords: cEnd, time: seg.endTime || time, modeHint });
+        }
+        if (Array.isArray(seg.timelinePath)) {
+          for (const p of seg.timelinePath) {
+            const coords = parseLatLngString(p.point);
+            if (coords) events.push({ coords, time: p.time || time, modeHint: "" });
+          }
+        }
+      }
+    }
+
+    // Format 2: Google Takeout Semantic Location History (timelineObjects)
+    if (Array.isArray(data.timelineObjects)) {
+      for (const obj of data.timelineObjects) {
+        if (obj.placeVisit && obj.placeVisit.location) {
+          const loc = obj.placeVisit.location;
+          const time = (obj.placeVisit.duration && obj.placeVisit.duration.startTimestamp) || "";
+          if (typeof loc.latitudeE7 === "number" && typeof loc.longitudeE7 === "number") {
+            events.push({
+              coords: [loc.longitudeE7 / 1e7, loc.latitudeE7 / 1e7],
+              time,
+              modeHint: ""
+            });
+          }
+        }
+        if (obj.activitySegment) {
+          const act = obj.activitySegment;
+          const modeHint = act.activityType || "";
+          const startTime = (act.duration && act.duration.startTimestamp) || "";
+          const endTime = (act.duration && act.duration.endTimestamp) || startTime;
+          if (act.startLocation && typeof act.startLocation.latitudeE7 === "number") {
+            events.push({
+              coords: [act.startLocation.longitudeE7 / 1e7, act.startLocation.latitudeE7 / 1e7],
+              time: startTime,
+              modeHint
+            });
+          }
+          if (act.endLocation && typeof act.endLocation.latitudeE7 === "number") {
+            events.push({
+              coords: [act.endLocation.longitudeE7 / 1e7, act.endLocation.latitudeE7 / 1e7],
+              time: endTime,
+              modeHint
+            });
+          }
+        }
+      }
+    }
+
+    // Format 3: Raw Records.json (locations array)
+    if (Array.isArray(data.locations)) {
+      for (const loc of data.locations) {
+        if (typeof loc.latitudeE7 === "number" && typeof loc.longitudeE7 === "number") {
+          events.push({
+            coords: [loc.longitudeE7 / 1e7, loc.latitudeE7 / 1e7],
+            time: loc.timestamp || "",
+            modeHint: ""
+          });
+        }
+      }
+    }
+
+    events.sort((a, b) => {
+      const ta = a.time ? Date.parse(a.time) : 0;
+      const tb = b.time ? Date.parse(b.time) : 0;
+      return ta - tb;
+    });
+
+    return events;
+  }
+
+  function handleTimelineFileSelected(event) {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    // Allow selecting the same file again after cancelling
+    input.value = "";
+
+    const infoEl = document.getElementById("tlFileInfo");
+    const statusEl = document.getElementById("tlStatus");
+    const importBtn = document.getElementById("tlImportBtn");
+    const yearSel = document.getElementById("tlYearSelect");
+
+    infoEl.textContent = `Reading ${file.name}...`;
+    statusEl.textContent = "";
+    importBtn.disabled = true;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const json = JSON.parse(String(reader.result));
+        tlParsedEvents = parseGoogleTimelineJson(json);
+
+        if (tlParsedEvents.length === 0) {
+          infoEl.textContent = "No location records found in this JSON file.";
+          statusEl.textContent = "Make sure you selected a Google Maps Timeline export.";
+          return;
+        }
+
+        const years = Array.from(new Set(
+          tlParsedEvents
+            .map(e => e.time ? new Date(e.time).getFullYear() : NaN)
+            .filter(y => !isNaN(y) && y > 2000 && y < 2100)
+        )).sort((a, b) => b - a);
+
+        yearSel.innerHTML = `<option value="all">All dates</option>` +
+          years.map(y => `<option value="${y}">${y}</option>`).join("");
+        if (years.length > 0) yearSel.value = String(years[0]);
+
+        infoEl.textContent = `${file.name}: ${tlParsedEvents.length.toLocaleString()} location points detected.`;
+        statusEl.textContent = "Ready to extract city changes.";
+        importBtn.disabled = false;
+      } catch (err) {
+        infoEl.textContent = "Could not parse JSON file.";
+        statusEl.textContent = err.message || "Invalid JSON format.";
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function findNearestCachedCity(coords, maxKm = 25) {
+    let bestName = null;
+    let bestDist = maxKm;
+    for (const [key, c] of Object.entries(CITY_CACHE)) {
+      const d = haversineKm(coords, c);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestName = titleCaseCity(key);
+      }
+    }
+    return bestName;
+  }
+
+  async function reverseGeocodeCity(coords) {
+    const near = findNearestCachedCity(coords, 25);
+    if (near) return near;
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&addressdetails=1&lat=${coords[1]}&lon=${coords[0]}`;
+      let res = await fetch(url);
+      if (res.status === 429) {
+        await new Promise(r => setTimeout(r, 1500));
+        res = await fetch(url);
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const addr = (data && data.address) || {};
+      const city =
+        addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.municipality ||
+        addr.state_district ||
+        addr.county ||
+        addr.state ||
+        `${coords[1].toFixed(2)}, ${coords[0].toFixed(2)}`;
+      saveCityToCache(city, coords);
+      return city;
+    } catch (e) {
+      return `${coords[1].toFixed(2)}, ${coords[0].toFixed(2)}`;
+    }
+  }
+
+  async function runTimelineImport() {
+    if (tlParsedEvents.length === 0) return;
+
+    tlAbort = false;
+    const yearVal = document.getElementById("tlYearSelect").value;
+    const minJumpKm = parseFloat(document.getElementById("tlDistSelect").value) || 40;
+    const importBtn = document.getElementById("tlImportBtn");
+    const progressWrap = document.getElementById("tlProgressWrap");
+    const progressBar = document.getElementById("tlProgressBar");
+    const statusEl = document.getElementById("tlStatus");
+
+    importBtn.disabled = true;
+    progressWrap.style.display = "block";
+    progressBar.style.width = "0%";
+
+    const filtered = yearVal === "all"
+      ? tlParsedEvents
+      : tlParsedEvents.filter(e => e.time && String(new Date(e.time).getFullYear()) === yearVal);
+
+    if (filtered.length < 2) {
+      statusEl.textContent = "Not enough points in the selected year.";
+      importBtn.disabled = false;
+      return;
+    }
+
+    // Step 1: Downsample to points separated by >= minJumpKm (makes geocoding super fast!)
+    const jumps = [{ ...filtered[0] }];
+    for (let i = 1; i < filtered.length; i++) {
+      const prev = jumps[jumps.length - 1];
+      const d = haversineKm(prev.coords, filtered[i].coords);
+      if (d >= minJumpKm) {
+        jumps.push({ ...filtered[i] });
+      }
+    }
+
+    if (jumps.length < 2) {
+      statusEl.textContent = `No city jumps over ${minJumpKm} km found.`;
+      importBtn.disabled = false;
+      return;
+    }
+
+    // Step 2: Resolve city names (local CITY_CACHE first, Nominatim reverse geocode for new cities)
+    const resolved = [];
+    let fallbackCoordCount = 0;
+    for (let i = 0; i < jumps.length; i++) {
+      if (tlAbort) return;
+      const pct = Math.round(((i + 1) / jumps.length) * 100);
+      progressBar.style.width = `${pct}%`;
+      statusEl.textContent = `Resolving city ${i + 1} of ${jumps.length}...`;
+
+      const near = findNearestCachedCity(jumps[i].coords, 25);
+      let city;
+      if (near) {
+        city = near;
+      } else {
+        city = await reverseGeocodeCity(jumps[i].coords);
+        // Polite 1 req/sec delay for public Nominatim API
+        await new Promise(r => setTimeout(r, 1100));
+      }
+
+      if (/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(city)) {
+        fallbackCoordCount++;
+      }
+      resolved.push({
+        city,
+        coords: jumps[i].coords,
+        modeHint: jumps[i].modeHint
+      });
+    }
+
+    // Step 3: Collapse consecutive stops in the same city so only city changes remain
+    const cityStops = [];
+    for (const stop of resolved) {
+      const prev = cityStops[cityStops.length - 1];
+      if (!prev || normalizeCityName(prev.city) !== normalizeCityName(stop.city)) {
+        cityStops.push(stop);
+      }
+    }
+
+    const newLegs = [];
+    for (let i = 0; i < cityStops.length - 1; i++) {
+      const a = cityStops[i];
+      const b = cityStops[i + 1];
+      const distKm = haversineKm(a.coords, b.coords);
+      newLegs.push({
+        from: a.city,
+        to: b.city,
+        mode: mapGoogleActivityMode(b.modeHint || a.modeHint, distKm),
+        fromCoords: a.coords,
+        toCoords: b.coords
+      });
+    }
+
+    if (newLegs.length === 0) {
+      statusEl.textContent = "All detected stops resolved to the same city.";
+      importBtn.disabled = false;
+      return;
+    }
+
+    stopPreviousRun();
+    editingIndex = -1;
+    legs = newLegs;
+    document.getElementById("timelineModal").classList.remove("open");
+    progressWrap.style.display = "none";
+    renderLegList();
+    setStatus(`Imported ${newLegs.length} city-change legs from Google Maps Timeline!` + (fallbackCoordCount > 0 ? ` (${fallbackCoordCount} fell back to coordinates — click Edit to rename.)` : ""));
+    prepareAndPlay(false);
   }
 
   renderLegList();
